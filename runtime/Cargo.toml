@@ -1,0 +1,21 @@
+[package]
+name = "zolt_runtime"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "The library inside every Zolt program"
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "zolt_launcher"
+path = "src/launcher.rs"
+
+[dependencies]
+memchr = "2"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

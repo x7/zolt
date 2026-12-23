@@ -1,0 +1,620 @@
+// Available in every file without an import.
+//
+// Functions named after a type, like `array_map`, are the methods of that
+// type: `items.map(f)` calls `array_map(items, f)`.
+
+extern fn zolt_print(text: string)
+extern fn zolt_flush()
+extern fn zolt_read_line() -> string?
+extern fn zolt_spawn(task: fn())
+extern fn zolt_sleep(milliseconds: int)
+extern fn zolt_yield()
+
+// ----- General -----
+
+// Prints without starting a new line.
+fn write(text: string) {
+    zolt_print(text)
+    zolt_flush()
+}
+
+// Reads a line from the user, or `none` at the end of the input.
+fn input(prompt: string) -> string? {
+    write(prompt)
+    return zolt_read_line()
+}
+
+fn sleep(milliseconds: int) {
+    zolt_sleep(milliseconds)
+}
+
+// Lets other tasks run.
+fn yield_now() {
+    zolt_yield()
+}
+
+fn start_task(task: fn()) {
+    zolt_spawn(task)
+}
+
+extern fn zolt_attempt(work: fn()) -> string?
+
+// Does something that might crash. If it does, only that part stops, and this
+// gives back an error that says why.
+//
+//   const page = attempt(() => render(request)) ?? "sorry"
+//
+fn attempt<T>(work: fn() -> T) -> T! {
+    const results: [T] = []
+    if let reason = zolt_attempt(() => results.push(work())) {
+        return error(reason)
+    }
+    return results[0]
+}
+
+fn min<T>(a: T, b: T) -> T {
+    return if b < a { b } else { a }
+}
+
+fn max<T>(a: T, b: T) -> T {
+    return if b > a { b } else { a }
+}
+
+// ----- Numbers -----
+
+extern fn zolt_int_to_base(value: int, base: int) -> string
+extern fn zolt_float_fixed(value: float, decimals: int) -> string
+extern fn zolt_math_floor(x: float) -> float
+extern fn zolt_math_ceil(x: float) -> float
+extern fn zolt_math_round(x: float) -> float
+
+fn int_abs(self: int) -> int {
+    return if self < 0 { -self } else { self }
+}
+
+fn int_to_base(self: int, base: int) -> string {
+    return zolt_int_to_base(self, base)
+}
+
+fn int_clamp(self: int, low: int, high: int) -> int {
+    return max(low, min(self, high))
+}
+
+fn float_abs(self: float) -> float {
+    return if self < 0.0 { -self } else { self }
+}
+
+fn float_floor(self: float) -> float {
+    return zolt_math_floor(self)
+}
+
+fn float_ceil(self: float) -> float {
+    return zolt_math_ceil(self)
+}
+
+fn float_round(self: float) -> float {
+    return zolt_math_round(self)
+}
+
+// Text with a fixed number of decimals: `3.14159.fixed(2)` is "3.14".
+fn float_fixed(self: float, decimals: int) -> string {
+    return zolt_float_fixed(self, decimals)
+}
+
+fn float_clamp(self: float, low: float, high: float) -> float {
+    return max(low, min(self, high))
+}
+
+// ----- Strings -----
+
+extern fn zolt_string_byte(self: string, index: int) -> int
+extern fn zolt_string_slice(self: string, start: int, end: int) -> string
+extern fn zolt_string_slice_bytes(self: string, start: int, end: int) -> string
+extern fn zolt_string_find(self: string, wanted: string, from: int) -> int
+extern fn zolt_string_starts_with(self: string, prefix: string) -> bool
+extern fn zolt_string_ends_with(self: string, suffix: string) -> bool
+extern fn zolt_string_split(self: string, separator: string) -> [string]
+extern fn zolt_string_chars(self: string) -> [string]
+extern fn zolt_string_codes(self: string) -> [int]
+extern fn zolt_string_from_codes(codes: [int]) -> string
+extern fn zolt_string_from_bytes(bytes: [int]) -> string
+extern fn zolt_string_trim(self: string) -> string
+extern fn zolt_string_trim_start(self: string) -> string
+extern fn zolt_string_trim_end(self: string) -> string
+extern fn zolt_string_upper(self: string) -> string
+extern fn zolt_string_lower(self: string) -> string
+extern fn zolt_string_replace(self: string, from: string, to: string) -> string
+extern fn zolt_string_repeat(self: string, count: int) -> string
+extern fn zolt_string_join(parts: [string], separator: string) -> string
+extern fn zolt_string_to_int(self: string) -> int?
+extern fn zolt_string_to_float(self: string) -> float?
+
+fn from_codes(codes: [int]) -> string {
+    return zolt_string_from_codes(codes)
+}
+
+fn from_bytes(bytes: [int]) -> string {
+    return zolt_string_from_bytes(bytes)
+}
+
+fn string_byte(self: string, index: int) -> int {
+    return zolt_string_byte(self, index)
+}
+
+fn string_slice(self: string, start: int, end: int) -> string {
+    return zolt_string_slice(self, start, end)
+}
+
+// For data that isn't text, or not all of it: this may cut a character in half.
+fn string_slice_bytes(self: string, start: int, end: int) -> string {
+    return zolt_string_slice_bytes(self, start, end)
+}
+
+fn string_index_of(self: string, wanted: string) -> int? {
+    let index = zolt_string_find(self, wanted, 0)
+    return if index < 0 { none } else { index }
+}
+
+fn string_index_after(self: string, wanted: string, from: int) -> int? {
+    let index = zolt_string_find(self, wanted, from)
+    return if index < 0 { none } else { index }
+}
+
+fn string_contains(self: string, wanted: string) -> bool {
+    return zolt_string_find(self, wanted, 0) >= 0
+}
+
+fn string_starts_with(self: string, prefix: string) -> bool {
+    return zolt_string_starts_with(self, prefix)
+}
+
+fn string_ends_with(self: string, suffix: string) -> bool {
+    return zolt_string_ends_with(self, suffix)
+}
+
+fn string_split(self: string, separator: string) -> [string] {
+    return zolt_string_split(self, separator)
+}
+
+fn string_lines(self: string) -> [string] {
+    let lines = zolt_string_split(self.replace("\r\n", "\n"), "\n")
+    if lines.len() > 0 && lines[lines.len() - 1] == "" {
+        lines.pop()
+    }
+    return lines
+}
+
+fn string_words(self: string) -> [string] {
+    let words: [string] = []
+    let start = -1
+    for i in 0..self.len() {
+        let byte = self.byte(i)
+        let is_space = byte == 32 || (byte >= 9 && byte <= 13)
+        if is_space && start >= 0 {
+            words.push(self[start..i])
+            start = -1
+        } else if !is_space && start < 0 {
+            start = i
+        }
+    }
+    if start >= 0 {
+        words.push(self[start..self.len()])
+    }
+    return words
+}
+
+fn string_chars(self: string) -> [string] {
+    return zolt_string_chars(self)
+}
+
+fn string_codes(self: string) -> [int] {
+    return zolt_string_codes(self)
+}
+
+fn string_trim(self: string) -> string {
+    return zolt_string_trim(self)
+}
+
+fn string_trim_start(self: string) -> string {
+    return zolt_string_trim_start(self)
+}
+
+fn string_trim_end(self: string) -> string {
+    return zolt_string_trim_end(self)
+}
+
+fn string_upper(self: string) -> string {
+    return zolt_string_upper(self)
+}
+
+fn string_lower(self: string) -> string {
+    return zolt_string_lower(self)
+}
+
+fn string_replace(self: string, from: string, to: string) -> string {
+    return zolt_string_replace(self, from, to)
+}
+
+fn string_repeat(self: string, count: int) -> string {
+    return zolt_string_repeat(self, count)
+}
+
+fn string_pad_start(self: string, width: int, fill: string) -> string {
+    return zolt_string_repeat(fill, width - self.chars().len()) + self
+}
+
+fn string_pad_end(self: string, width: int, fill: string) -> string {
+    return self + zolt_string_repeat(fill, width - self.chars().len())
+}
+
+fn string_reverse(self: string) -> string {
+    let chars = self.chars()
+    chars.reverse()
+    return chars.join("")
+}
+
+fn string_to_int(self: string) -> int? {
+    return zolt_string_to_int(self)
+}
+
+fn string_to_float(self: string) -> float? {
+    return zolt_string_to_float(self)
+}
+
+// ----- Arrays -----
+
+extern fn zolt_array_push<T>(self: [T], value: T)
+extern fn zolt_array_take_last<T>(self: [T]) -> T
+extern fn zolt_array_insert<T>(self: [T], index: int, value: T)
+extern fn zolt_array_remove<T>(self: [T], index: int) -> T
+extern fn zolt_array_slice<T>(self: [T], start: int, end: int) -> [T]
+extern fn zolt_array_extend<T>(self: [T], other: [T])
+extern fn zolt_array_reverse<T>(self: [T])
+extern fn zolt_array_clear<T>(self: [T])
+extern fn zolt_array_sort_ints(self: [int])
+extern fn zolt_array_sort_floats(self: [float])
+extern fn zolt_array_sort_strings(self: [string])
+
+fn array_push<T>(self: [T], value: T) {
+    zolt_array_push(self, value)
+}
+
+fn array_pop<T>(self: [T]) -> T? {
+    if self.len() == 0 {
+        return none
+    }
+    return some(zolt_array_take_last(self))
+}
+
+fn array_first<T>(self: [T]) -> T? {
+    if self.len() == 0 {
+        return none
+    }
+    return some(self[0])
+}
+
+fn array_last<T>(self: [T]) -> T? {
+    if self.len() == 0 {
+        return none
+    }
+    return some(self[self.len() - 1])
+}
+
+// The item at an index, or `none` when it is out of range.
+fn array_get<T>(self: [T], index: int) -> T? {
+    if index < 0 || index >= self.len() {
+        return none
+    }
+    return some(self[index])
+}
+
+fn array_insert<T>(self: [T], index: int, value: T) {
+    zolt_array_insert(self, index, value)
+}
+
+fn array_remove<T>(self: [T], index: int) -> T {
+    return zolt_array_remove(self, index)
+}
+
+fn array_slice<T>(self: [T], start: int, end: int) -> [T] {
+    return zolt_array_slice(self, start, end)
+}
+
+fn array_copy<T>(self: [T]) -> [T] {
+    return zolt_array_slice(self, 0, self.len())
+}
+
+// Adds every item of another array to the end of this one.
+fn array_extend<T>(self: [T], other: [T]) {
+    zolt_array_extend(self, other)
+}
+
+// A new array with the items of both.
+fn array_concat<T>(self: [T], other: [T]) -> [T] {
+    let result = self.copy()
+    zolt_array_extend(result, other)
+    return result
+}
+
+fn array_reverse<T>(self: [T]) {
+    zolt_array_reverse(self)
+}
+
+fn array_clear<T>(self: [T]) {
+    zolt_array_clear(self)
+}
+
+fn array_index_of<T>(self: [T], wanted: T) -> int? {
+    for i, item in self {
+        if item == wanted {
+            return i
+        }
+    }
+    return none
+}
+
+fn array_contains<T>(self: [T], wanted: T) -> bool {
+    for item in self {
+        if item == wanted {
+            return true
+        }
+    }
+    return false
+}
+
+fn array_map<T, U>(self: [T], change: fn(T) -> U) -> [U] {
+    let result: [U] = []
+    for item in self {
+        result.push(change(item))
+    }
+    return result
+}
+
+fn array_filter<T>(self: [T], keep: fn(T) -> bool) -> [T] {
+    let result: [T] = []
+    for item in self {
+        if keep(item) {
+            result.push(item)
+        }
+    }
+    return result
+}
+
+fn array_reduce<T, U>(self: [T], start: U, combine: fn(U, T) -> U) -> U {
+    let result = start
+    for item in self {
+        result = combine(result, item)
+    }
+    return result
+}
+
+fn array_find<T>(self: [T], test: fn(T) -> bool) -> T? {
+    for item in self {
+        if test(item) {
+            return some(item)
+        }
+    }
+    return none
+}
+
+fn array_find_index<T>(self: [T], test: fn(T) -> bool) -> int? {
+    for i, item in self {
+        if test(item) {
+            return i
+        }
+    }
+    return none
+}
+
+fn array_any<T>(self: [T], test: fn(T) -> bool) -> bool {
+    for item in self {
+        if test(item) {
+            return true
+        }
+    }
+    return false
+}
+
+fn array_all<T>(self: [T], test: fn(T) -> bool) -> bool {
+    for item in self {
+        if !test(item) {
+            return false
+        }
+    }
+    return true
+}
+
+fn array_int_sort(self: [int]) {
+    zolt_array_sort_ints(self)
+}
+
+fn array_float_sort(self: [float]) {
+    zolt_array_sort_floats(self)
+}
+
+fn array_string_sort(self: [string]) {
+    zolt_array_sort_strings(self)
+}
+
+fn array_int_sum(self: [int]) -> int {
+    let total = 0
+    for item in self {
+        total += item
+    }
+    return total
+}
+
+fn array_float_sum(self: [float]) -> float {
+    let total = 0.0
+    for item in self {
+        total += item
+    }
+    return total
+}
+
+fn array_string_join(self: [string], separator: string) -> string {
+    return zolt_string_join(self, separator)
+}
+
+// Sorts so that `before(a, b)` holds for neighbours. Items that are equal
+// keep their order.
+fn array_sort_by<T>(self: [T], before: fn(T, T) -> bool) {
+    let source = self
+    let target = self.copy()
+    let width = 1
+    while width < self.len() {
+        let start = 0
+        while start < self.len() {
+            let middle = min(start + width, self.len())
+            let end = min(start + width * 2, self.len())
+            let left = start
+            let right = middle
+            for i in start..end {
+                let take_left = left < middle && (right >= end || !before(source[right], source[left]))
+                if take_left {
+                    target[i] = source[left]
+                    left += 1
+                } else {
+                    target[i] = source[right]
+                    right += 1
+                }
+            }
+            start = end
+        }
+        const swap = source
+        source = target
+        target = swap
+        width *= 2
+    }
+    // After an odd number of rounds the result is in the copy, which can be
+    // told apart by checking against it.
+    let rounds = 0
+    let reach = 1
+    while reach < self.len() {
+        reach *= 2
+        rounds += 1
+    }
+    if rounds % 2 == 1 {
+        for i in 0..self.len() {
+            self[i] = source[i]
+        }
+    }
+}
+
+// Sorts by something worked out from each item, like `(user) => user.age`.
+fn array_sort_on<T, K>(self: [T], key: fn(T) -> K) {
+    self.sort_by((a, b) => key(a) < key(b))
+}
+
+// ----- Maps -----
+
+extern fn zolt_map_find<K, V>(self: {K: V}, key: K) -> int
+extern fn zolt_map_remove<K, V>(self: {K: V}, key: K) -> bool
+extern fn zolt_map_clear<K, V>(self: {K: V})
+extern fn zolt_map_keys<K, V>(self: {K: V}, target: [K])
+extern fn zolt_map_values<K, V>(self: {K: V}, target: [V])
+
+fn map_contains<K, V>(self: {K: V}, key: K) -> bool {
+    return zolt_map_find(self, key) >= 0
+}
+
+fn map_get<K, V>(self: {K: V}, key: K) -> V? {
+    return self[key]
+}
+
+fn map_set<K, V>(self: {K: V}, key: K, value: V) {
+    self[key] = value
+}
+
+// Removes a key and says whether it was there.
+fn map_remove<K, V>(self: {K: V}, key: K) -> bool {
+    return zolt_map_remove(self, key)
+}
+
+fn map_clear<K, V>(self: {K: V}) {
+    zolt_map_clear(self)
+}
+
+fn map_keys<K, V>(self: {K: V}) -> [K] {
+    let keys: [K] = []
+    zolt_map_keys(self, keys)
+    return keys
+}
+
+fn map_values<K, V>(self: {K: V}) -> [V] {
+    let values: [V] = []
+    zolt_map_values(self, values)
+    return values
+}
+
+// ----- Channels -----
+
+extern fn zolt_channel_send<T>(self: Channel<T>, value: T)
+extern fn zolt_channel_receive<T>(self: Channel<T>) -> bool
+extern fn zolt_channel_taken<T>() -> T
+extern fn zolt_channel_close<T>(self: Channel<T>)
+extern fn zolt_channel_len<T>(self: Channel<T>) -> int
+
+fn channel_send<T>(self: Channel<T>, value: T) {
+    zolt_channel_send(self, value)
+}
+
+// Waits for a value. Gives `none` once the channel is closed and empty.
+fn channel_recv<T>(self: Channel<T>) -> T? {
+    if zolt_channel_receive(self) {
+        return some(zolt_channel_taken<T>())
+    }
+    return none
+}
+
+fn channel_close<T>(self: Channel<T>) {
+    zolt_channel_close(self)
+}
+
+fn channel_len<T>(self: Channel<T>) -> int {
+    return zolt_channel_len(self)
+}
+
+// ----- Optionals and results -----
+
+fn optional_is_some<T>(self: T?) -> bool {
+    return self != none
+}
+
+fn optional_is_none<T>(self: T?) -> bool {
+    return self == none
+}
+
+fn optional_map<T, U>(self: T?, change: fn(T) -> U) -> U? {
+    return match self {
+        some(value) => some(change(value))
+        none => none
+    }
+}
+
+// Turns `none` into an error.
+fn optional_or_error<T>(self: T?, message: string) -> T! {
+    return match self {
+        some(value) => ok(value)
+        none => error(message)
+    }
+}
+
+fn result_is_ok<T>(self: T!) -> bool {
+    return match self {
+        ok(_) => true
+        err(_) => false
+    }
+}
+
+fn result_is_err<T>(self: T!) -> bool {
+    return !self.is_ok()
+}
+
+// What went wrong, if something did.
+fn result_problem<T>(self: T!) -> string? {
+    return match self {
+        ok(_) => none
+        err(reason) => reason
+    }
+}

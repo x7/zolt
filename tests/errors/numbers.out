@@ -1,0 +1,8 @@
+error: this number is too big for an int
+ --> errors/numbers.zolt:3:11
+  |
+3 |     print(9223372036854775808)
+  |           ^^^^^^^^^^^^^^^^^^^
+  help: the largest int is 9223372036854775807; add `.0` to make it a float
+
+exit 1

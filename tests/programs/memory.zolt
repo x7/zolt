@@ -1,0 +1,63 @@
+import os
+
+struct Node {
+    left: Node?
+    right: Node?
+    name: string
+}
+
+fn build(depth: int) -> Node {
+    if depth == 0 {
+        return Node { name: "leaf {depth}" }
+    }
+    return Node { left: build(depth - 1), right: build(depth - 1), name: "node {depth}" }
+}
+
+fn count(node: Node?) -> int {
+    return match node {
+        some(node) => 1 + node.name.len() + count(node.left) + count(node.right)
+        none => 0
+    }
+}
+
+fn deep(n: int) -> int {
+    return if n == 0 { 0 } else { 1 + deep(n - 1) }
+}
+
+fn main() {
+    const keep = build(14)
+    const before = count(keep)
+    let made = 0
+    for i in 0..60 {
+        made += count(build(13))
+    }
+    print(before == count(keep), made)
+    os.collect_garbage()
+    print(before == count(keep))
+
+    // Lots of short-lived text and arrays must not pile up.
+    let total = 0
+    for i in 0..3000000 {
+        const text = "item {i}"
+        total += text.len() + [i, i + 1].len()
+    }
+    print(total, os.heap_size() < 300000000)
+
+    // Big blocks are reused too.
+    for i in 0..200 {
+        const big = "x".repeat(10000000)
+        total += big.len()
+    }
+    print(total, os.heap_size() < 600000000)
+
+    const cache: {string: [int]} = {}
+    for i in 0..200000 {
+        cache["key {i % 1000}"] = [i, i, i]
+    }
+    let sum = 0
+    for key, value in cache {
+        sum += value[2]
+    }
+    print(cache.len(), sum)
+    print(deep(1000000))
+}

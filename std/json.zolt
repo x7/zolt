@@ -1,0 +1,411 @@
+enum Value {
+    null
+    bool(bool)
+    number(float)
+    text(string)
+    list([Value])
+    object({string: Value})
+
+    // A field of an object, or `none` if this isn't one or it is missing.
+    fn get(self, key: string) -> Value? {
+        return match self {
+            object(fields) => fields[key]
+            _ => none
+        }
+    }
+
+    // An item of a list.
+    fn at(self, index: int) -> Value? {
+        return match self {
+            list(items) => items.get(index)
+            _ => none
+        }
+    }
+
+    fn as_text(self) -> string? {
+        return match self {
+            text(value) => value
+            _ => none
+        }
+    }
+
+    fn as_float(self) -> float? {
+        return match self {
+            number(value) => value
+            _ => none
+        }
+    }
+
+    fn as_int(self) -> int? {
+        return match self {
+            number(value) => int(value)
+            _ => none
+        }
+    }
+
+    fn as_bool(self) -> bool? {
+        return match self {
+            bool(value) => value
+            _ => none
+        }
+    }
+
+    fn as_list(self) -> [Value]? {
+        return match self {
+            list(items) => items
+            _ => none
+        }
+    }
+
+    fn as_object(self) -> {string: Value}? {
+        return match self {
+            object(fields) => fields
+            _ => none
+        }
+    }
+}
+
+// ----- Writing -----
+
+fn stringify(value: Value) -> string {
+    let parts: [string] = []
+    write_value(value, parts, "", "")
+    return parts.join("")
+}
+
+// Spread over several lines, with two spaces of indentation.
+fn pretty(value: Value) -> string {
+    let parts: [string] = []
+    write_value(value, parts, "  ", "\n")
+    return parts.join("")
+}
+
+fn write_value(value: Value, parts: [string], indent: string, line: string) {
+    match value {
+        null => parts.push("null")
+        bool(value) => parts.push(str(value))
+        number(value) => parts.push(write_number(value))
+        text(value) => parts.push(quote(value))
+        list(items) => {
+            if items.len() == 0 {
+                parts.push("[]")
+                return
+            }
+            const inner = line + indent
+            for i, item in items {
+                parts.push(if i == 0 { "[" } else { "," })
+                parts.push(inner)
+                write_value(item, parts, indent, inner)
+            }
+            parts.push(line + "]")
+        }
+        object(fields) => {
+            if fields.len() == 0 {
+                parts.push("\{\}")
+                return
+            }
+            const inner = line + indent
+            let is_first = true
+            for name, item in fields {
+                parts.push(if is_first { "\{" } else { "," })
+                parts.push(inner)
+                parts.push(quote(name))
+                parts.push(if indent == "" { ":" } else { ": " })
+                write_value(item, parts, indent, inner)
+                is_first = false
+            }
+            parts.push(line + "\}")
+        }
+    }
+}
+
+fn write_number(value: float) -> string {
+    // JSON has no way to write infinity or "not a number".
+    if value != value || value - value != 0.0 {
+        return "null"
+    }
+    if value == value.floor() && value.abs() < 1e15 {
+        return str(int(value))
+    }
+    return str(value)
+}
+
+fn quote(text: string) -> string {
+    let parts = ["\""]
+    let start = 0
+    for i in 0..text.len() {
+        const byte = text.byte(i)
+        if byte >= 32 && byte != 34 && byte != 92 {
+            continue
+        }
+        parts.push(text[start..i])
+        start = i + 1
+        parts.push(match byte {
+            34 => "\\\""
+            92 => "\\\\"
+            10 => "\\n"
+            13 => "\\r"
+            9 => "\\t"
+            _ => "\\u" + byte.to_base(16).pad_start(4, "0")
+        })
+    }
+    parts.push(text[start..text.len()])
+    parts.push("\"")
+    return parts.join("")
+}
+
+// ----- Reading -----
+
+const max_depth = 1000
+
+fn parse(text: string) -> Value! {
+    const parser = Parser { text }
+    parser.skip_space()
+    const value = try parser.value(0)
+    parser.skip_space()
+    if parser.position < text.len() {
+        return parser.fail("unexpected text after the end")
+    }
+    return value
+}
+
+struct Parser {
+    text: string
+    position: int = 0
+
+    fn peek(self) -> int {
+        return if self.position < self.text.len() { self.text.byte(self.position) } else { -1 }
+    }
+
+    fn fail<T>(self, message: string) -> T! {
+        let line = 1
+        let column = 1
+        for i in 0..min(self.position, self.text.len()) {
+            if self.text.byte(i) == 10 {
+                line += 1
+                column = 1
+            } else {
+                column += 1
+            }
+        }
+        return error("{message} at line {line}, column {column}")
+    }
+
+    fn skip_space(self) {
+        while true {
+            const byte = self.peek()
+            if byte != 32 && byte != 10 && byte != 13 && byte != 9 {
+                return
+            }
+            self.position += 1
+        }
+    }
+
+    fn word(self, word: string, value: Value) -> Value! {
+        const end = self.position + word.len()
+        if end <= self.text.len() && self.text.index_after(word, self.position) == self.position {
+            self.position = end
+            return value
+        }
+        return self.fail("unexpected text")
+    }
+
+    fn value(self, depth: int) -> Value! {
+        if depth > max_depth {
+            return self.fail("too deeply nested")
+        }
+        const byte = self.peek()
+        return match byte {
+            123 => self.object(depth)
+            91 => self.list(depth)
+            34 => Value.text(try self.string())
+            116 => self.word("true", Value.bool(true))
+            102 => self.word("false", Value.bool(false))
+            110 => self.word("null", Value.null)
+            -1 => self.fail("unexpected end")
+            _ => self.number()
+        }
+    }
+
+    fn object(self, depth: int) -> Value! {
+        let fields: {string: Value} = {}
+        self.position += 1
+        self.skip_space()
+        if self.peek() == 125 {
+            self.position += 1
+            return Value.object(fields)
+        }
+        while true {
+            self.skip_space()
+            if self.peek() != 34 {
+                return self.fail("expected a name in quotes")
+            }
+            const name = try self.string()
+            self.skip_space()
+            if self.peek() != 58 {
+                return self.fail("expected `:`")
+            }
+            self.position += 1
+            self.skip_space()
+            fields[name] = try self.value(depth + 1)
+            self.skip_space()
+            const next = self.peek()
+            self.position += 1
+            if next == 125 {
+                return Value.object(fields)
+            }
+            if next != 44 {
+                self.position -= 1
+                return self.fail("expected `,` or `\}`")
+            }
+        }
+    }
+
+    fn list(self, depth: int) -> Value! {
+        let items: [Value] = []
+        self.position += 1
+        self.skip_space()
+        if self.peek() == 93 {
+            self.position += 1
+            return Value.list(items)
+        }
+        while true {
+            self.skip_space()
+            items.push(try self.value(depth + 1))
+            self.skip_space()
+            const next = self.peek()
+            self.position += 1
+            if next == 93 {
+                return Value.list(items)
+            }
+            if next != 44 {
+                self.position -= 1
+                return self.fail("expected `,` or `]`")
+            }
+        }
+    }
+
+    fn digits(self) -> int {
+        const start = self.position
+        while self.peek() >= 48 && self.peek() <= 57 {
+            self.position += 1
+        }
+        return self.position - start
+    }
+
+    fn number(self) -> Value! {
+        const start = self.position
+        if self.peek() == 45 {
+            self.position += 1
+        }
+        const leads_with_zero = self.peek() == 48
+        const whole = self.digits()
+        if whole == 0 || (leads_with_zero && whole > 1) {
+            self.position = start
+            return self.fail("unexpected text")
+        }
+        if self.peek() == 46 {
+            self.position += 1
+            if self.digits() == 0 {
+                return self.fail("expected a digit")
+            }
+        }
+        if self.peek() == 101 || self.peek() == 69 {
+            self.position += 1
+            if self.peek() == 43 || self.peek() == 45 {
+                self.position += 1
+            }
+            if self.digits() == 0 {
+                return self.fail("expected a digit")
+            }
+        }
+        const value = self.text[start..self.position].to_float()
+        return Value.number(try value.or_error("bad number"))
+    }
+
+    fn hex(self) -> int! {
+        let value = 0
+        for _ in 0..4 {
+            const byte = self.peek()
+            const digit = if byte >= 48 && byte <= 57 {
+                byte - 48
+            } else if byte >= 97 && byte <= 102 {
+                byte - 87
+            } else if byte >= 65 && byte <= 70 {
+                byte - 55
+            } else {
+                return self.fail("bad unicode escape")
+            }
+            value = value * 16 + digit
+            self.position += 1
+        }
+        return value
+    }
+
+    fn string(self) -> string! {
+        self.position += 1
+        let start = self.position
+        let parts: [string] = []
+        while true {
+            const byte = self.peek()
+            if byte < 32 {
+                return self.fail(if byte == -1 { "this string never ends" } else { "line break in a string" })
+            }
+            if byte == 34 {
+                const last = self.text[start..self.position]
+                self.position += 1
+                if parts.len() == 0 {
+                    return last
+                }
+                parts.push(last)
+                return parts.join("")
+            }
+            if byte != 92 {
+                self.position += 1
+                continue
+            }
+
+            parts.push(self.text[start..self.position])
+            self.position += 1
+            const code = self.peek()
+            self.position += 1
+            parts.push(match code {
+                34 => "\""
+                92 => "\\"
+                47 => "/"
+                98 => from_codes([8])
+                102 => from_codes([12])
+                110 => "\n"
+                114 => "\r"
+                116 => "\t"
+                117 => try self.unicode()
+                _ => {
+                    self.position -= 1
+                    return self.fail("unknown escape")
+                }
+            })
+            start = self.position
+        }
+    }
+
+    // Characters outside the basic range are written as two escapes.
+    fn unicode(self) -> string! {
+        const first = try self.hex()
+        if first < 0xD800 || first > 0xDBFF {
+            return from_codes([first])
+        }
+        if self.peek() != 92 {
+            return from_codes([0xFFFD])
+        }
+        self.position += 1
+        if self.peek() != 117 {
+            return self.fail("bad unicode escape")
+        }
+        self.position += 1
+        const second = try self.hex()
+        if second < 0xDC00 || second > 0xDFFF {
+            return from_codes([0xFFFD, second])
+        }
+        return from_codes([0x10000 + (first - 0xD800) * 1024 + (second - 0xDC00)])
+    }
+}

@@ -1,0 +1,17 @@
+import http
+import json
+
+// Sends a GET request and prints the JSON that comes back.
+fn main() -> void! {
+    const response = try http.get("https://jsonplaceholder.typicode.com/users/1")
+    if response.status != 200 {
+        return error("the server answered {response.status}")
+    }
+
+    const user = try json.parse(response.body)
+    print(json.pretty(user))
+
+    // One field on its own.
+    const name = try user.get("name").or_error("there is no name")
+    print("name:", name.as_text() ?? "unknown")
+}

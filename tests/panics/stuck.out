@@ -1,0 +1,2 @@
+panic: every task is waiting for another one, so the program is stuck
+exit 101

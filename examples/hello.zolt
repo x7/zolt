@@ -1,0 +1,22 @@
+struct User {
+    name: string
+    age: int
+}
+
+fn find(users: [User], name: string) -> User? {
+    for user in users {
+        if user.name == name {
+            return user
+        }
+    }
+    return none
+}
+
+fn main() {
+    let users = [User { name: "Sam", age: 24 }]
+
+    match find(users, "Sam") {
+        some(user) => print("{user.name} is {user.age}")
+        none => print("not found")
+    }
+}

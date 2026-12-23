@@ -1,0 +1,20 @@
+fn main() {
+    const limit = 20000000
+    const composite: [bool] = []
+    for _ in 0..=limit {
+        composite.push(false)
+    }
+    let count = 0
+    for i in 2..=limit {
+        if composite[i] {
+            continue
+        }
+        count += 1
+        let multiple = i * i
+        while multiple <= limit {
+            composite[multiple] = true
+            multiple += i
+        }
+    }
+    print(count)
+}

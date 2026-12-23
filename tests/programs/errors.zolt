@@ -1,0 +1,58 @@
+import fs
+
+fn parse(text: string) -> int! {
+    const n = try text.to_int().or_error("\"{text}\" is not a number")
+    if n < 0 {
+        return error("negative")
+    }
+    return n
+}
+
+fn sum(texts: [string]) -> int! {
+    let total = 0
+    for text in texts {
+        total += try parse(text)
+    }
+    return total
+}
+
+fn half(n: int) -> int? {
+    return if n % 2 == 0 { n / 2 } else { none }
+}
+
+fn quarter(n: int) -> int? {
+    return try half(try half(n))
+}
+
+fn check(good: bool) -> void! {
+    if !good {
+        return error("bad")
+    }
+    print("good")
+}
+
+fn main() -> void! {
+    print(sum(["1", "2"]), sum(["1", "x"]), sum(["-1"]))
+    print(sum(["4"]) ?? 0, sum(["y"]) ?? -1)
+    print(quarter(12), quarter(6), quarter(3))
+    match parse("9") {
+        ok(n) => print("got", n)
+        err(reason) => print(reason)
+    }
+    if let n = parse("5") {
+        print("five", n)
+    }
+    if let n = parse("five") {
+        print("never", n)
+    } else {
+        print("else")
+    }
+    try check(true)
+    print(check(false))
+    print(fs.read("/definitely/missing"))
+    print(half(3) ?? half(4) ?? 0)
+    const flag: bool? = false
+    print(flag, flag == false, flag == none, flag ?? true)
+    try check(false)
+    print("unreachable")
+}

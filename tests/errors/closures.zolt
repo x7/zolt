@@ -1,0 +1,9 @@
+// Mistakes inside closures that use variables from outside.
+fn main() {
+    let total = 0
+    spawn {
+        total += 1
+        print(totl)
+    }
+    [1, 2].map((n) => n + total + missing)
+}

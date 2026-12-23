@@ -1,0 +1,7 @@
+fn forever(n: int) -> int {
+    return forever(n + 1) + 1
+}
+
+fn main() {
+    print(forever(0))
+}

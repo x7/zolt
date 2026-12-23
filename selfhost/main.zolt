@@ -1,0 +1,40 @@
+// The Zolt compiler, written in Zolt.
+//
+//   zolt run selfhost/main.zolt <file> <output>
+//
+// Writes C code next to the output and has `cc` turn it into a program.
+
+import fs
+import os
+import "./compiler.zolt"
+import "./program.zolt"
+
+fn main() -> void! {
+    const args = os.args()
+    if args.len() != 2 {
+        return error("usage: zolt-in-zolt <file.zolt> <output>")
+    }
+    // The compiler needs a few files from the Zolt folder.
+    const home = os.env("ZOLT_HOME") ?? "."
+    const loaded = program.Program { std_folder: "{home}/std" }
+    loaded.load("{home}/std/prelude.zolt", true)
+    const entry = loaded.load(args[0].replace("\\", "/"), false)
+    loaded.declare()
+
+    const frame = compiler.Frame { module: 0, bindings: {}, result: compiler.void }
+    const code = compiler.Compiler { program: loaded, entry, frame }.run()
+    const c_file = args[1] + ".c"
+    try fs.write(c_file, code)
+    // Endless recursion has to overflow the stack, not become an endless loop.
+    const safety = ["-fwrapv", "-fno-strict-aliasing", "-fno-optimize-sibling-calls"]
+    const flags = safety.concat(["-O2", "-w", "-I", "{home}/selfhost"])
+    const runtime = os.env("ZOLT_RUNTIME") ?? "{home}/target/release/libzolt_runtime.a"
+    const linking = match os.platform() {
+        "macos" => ["-Wl,-dead_strip"]
+        "windows" => ["-Wl,--gc-sections", "-lws2_32", "-luserenv", "-lntdll", "-lbcrypt"]
+        _ => ["-Wl,--gc-sections", "-lpthread", "-ldl", "-lm"]
+    }
+    const cc = if os.platform() == "windows" { "gcc" } else { "cc" }
+    try os.run(cc, flags.concat([c_file, runtime, "-o", args[1]]).concat(linking))
+    print("built {args[1]}")
+}

@@ -1,0 +1,30 @@
+extern fn zolt_random_float() -> float
+extern fn zolt_random_int(low: int, high: int) -> int
+
+// A float from 0 up to, but not including, 1.
+fn float() -> float {
+    return zolt_random_float()
+}
+
+// An int from `low` up to, but not including, `high`.
+fn int(low: int, high: int) -> int {
+    return zolt_random_int(low, high)
+}
+
+fn pick<T>(items: [T]) -> T? {
+    if items.len() == 0 {
+        return none
+    }
+    return some(items[zolt_random_int(0, items.len())])
+}
+
+fn shuffle<T>(items: [T]) {
+    let i = items.len() - 1
+    while i > 0 {
+        const other = zolt_random_int(0, i + 1)
+        const item = items[i]
+        items[i] = items[other]
+        items[other] = item
+        i -= 1
+    }
+}

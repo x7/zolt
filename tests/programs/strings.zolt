@@ -1,0 +1,30 @@
+fn main() {
+    const name = "Zolt"
+    print("hi {name}, {1 + 2} {"nested {name}"} \{braces\} \"quoted\"")
+    print(name + "!", name.len(), "héllo".len(), "héllo".chars().len())
+    print("a,b,,c".split(","), "abc".split(""))
+    print("  trim ".trim() + "|", "Hello".upper(), "Hello".lower())
+    print("hello world".replace("o", "0"), "ab".repeat(3))
+    print("hello".contains("ell"), "hello".starts_with("he"), "hello".ends_with("x"))
+    print("hello".index_of("l"), "hello".index_of("z"))
+    print("hello"[1..3], "hello"[0..=1], "hello".slice(2, 100))
+    print("42".to_int(), "x".to_int(), "2.5".to_float(), " 7 ".to_int() ?? 0)
+    print(["x", "y"].join("-"), "one two\tthree\n".words(), "a\nb\r\nc\n".lines())
+    print("5".pad_start(3, "0"), "ab".pad_end(4, ".") + "|", "olleh".reverse())
+    print("héy".codes(), from_codes([104, 105, 128512]), "\u{1F600}")
+    print("abc" == "ab" + "c", "abc" != "abd", "b" > "a")
+    let text = ""
+    for c in "añb" {
+        text += "[{c}]"
+    }
+    print(text)
+    print("tab\there", "A".byte(0))
+    print(["quote \" and \n"])
+    print("".len(), "".split(",").len(), "".chars().len())
+
+    // Slices can't cut characters, but bytes that aren't text can be anywhere.
+    const mixed = from_bytes([58, 128, 200, 65, 195, 169, 169])
+    print(mixed[1..mixed.len()].len(), mixed[2..3].len(), mixed[4..6], mixed.chars().len())
+    print(attempt(() => mixed[0..5]).is_err(), attempt(() => "日本"[0..4]).is_err(), "日本"[3..6])
+    print("é".slice_bytes(1, 2).byte(0), "abc".slice_bytes(-5, 2))
+}

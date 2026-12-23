@@ -1,0 +1,2 @@
+panic: the global `second` was used before it had a value
+exit 101

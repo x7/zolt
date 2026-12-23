@@ -1,0 +1,23 @@
+import json
+
+struct P<T> { x: int = 1
+    y: [T] // why
+
+    fn go(self, a: int) -> int! { return -a + self.x * -2 }
+}
+fn main() {
+    let m: {string: int} = {"a": 1, "b": 2}
+
+    if !(1 < 2 && 3 > 2) { print("no") } else { print("yes", m["a"] ?? 0) }
+    let long = 1
+        + 2
+    for i in 0..3 { if i > 1 { continue } }
+    let p = P<int> { y: [1, 2] }
+    let shift = 256 >> 2
+    match p.x { 1 => print("one"), _ => {} }
+    let names = ["a", "b"]
+        .map((n) => n + "!")
+    const g: fn(int) -> int? = (x) => some(x)
+    let e: {string: int} = {}
+    let q = P<[int]> { y: [] }
+}

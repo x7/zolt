@@ -1,0 +1,43 @@
+extern fn zolt_os_args() -> [string]
+extern fn zolt_os_platform() -> string
+extern fn zolt_os_env(name: string) -> string?
+extern fn zolt_os_exit(code: int) -> never
+extern fn zolt_os_run(program: string, arguments: [string]) -> string!
+extern fn zolt_read_input() -> string
+extern fn zolt_gc_collect()
+extern fn zolt_gc_heap_size() -> int
+
+fn args() -> [string] {
+    return zolt_os_args()
+}
+
+fn env(name: string) -> string? {
+    return zolt_os_env(name)
+}
+
+// "macos", "linux" or "windows".
+fn platform() -> string {
+    return zolt_os_platform()
+}
+
+fn exit(code: int) -> never {
+    zolt_os_exit(code)
+}
+
+// Runs a program, waits for it, and gives back what it printed.
+fn run(program: string, arguments: [string]) -> string! {
+    return zolt_os_run(program, arguments)
+}
+
+// Everything piped into the program.
+fn read_input() -> string {
+    return zolt_read_input()
+}
+
+fn collect_garbage() {
+    zolt_gc_collect()
+}
+
+fn heap_size() -> int {
+    return zolt_gc_heap_size()
+}

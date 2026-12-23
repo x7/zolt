@@ -1,0 +1,77 @@
+struct Point {
+    x: int
+    y: int
+}
+
+fn main() {
+    let items = [3, 1, 2]
+    items.push(5)
+    items[0] = 10
+    items[1] += 4
+    print(items, items.len(), items[0], items.pop(), items)
+    items.sort()
+    print(items, items.sum(), items.contains(5), items.index_of(10))
+    print(items.map((x) => x * 2).filter(x => x > 5), items.reduce(0.5, (a, b) => a + b))
+    items.insert(1, 99)
+    print(items.remove(0), items, items[1..3], items.slice(-5, 1))
+    items.reverse()
+    print(items, items.first(), items.last(), items.get(50))
+    print(items.any(x => x == 99), items.all(x => x > 50), items.find(x => x < 50))
+    const names = ["pear", "fig", "banana", "kiwi"]
+    names.sort_by((a, b) => a.len() < b.len())
+    print(names)
+    names.sort()
+    print(names)
+    names.sort_on((name) => -name.len())
+    print(names)
+    let floats = [2.5, -1.0, 3]
+    floats.sort()
+    print(floats, floats.sum())
+    let grid = [[1, 2], [3, 4]]
+    grid[1][0] = 7
+    print(grid, grid == [[1, 2], [7, 4]])
+    let empty: [string] = []
+    print(empty, empty.pop(), empty.first(), empty.join(","))
+    print([1].concat([2, 3]), [some(1), none])
+
+    let ages = {"sam": 24, "alex": 30}
+    ages["kim"] = 19
+    ages["sam"] = (ages["sam"] ?? 0) + 1
+    print(ages, ages.len(), ages["sam"], ages["bob"], ages["bob"] ?? -1)
+    print(ages.contains("kim"), ages.remove("sam"), ages.remove("sam"), ages)
+    for name, age in ages {
+        print(name, age)
+    }
+    for name in ages {
+        write(name + " ")
+    }
+    print(ages.keys(), ages.values())
+    let points: {Point: string} = {}
+    points[Point { x: 1, y: 2 }] = "a"
+    points[Point { x: 1, y: 2 }] = "b"
+    print(points, points[Point { x: 1, y: 2 }], points[Point { x: 2, y: 2 }])
+    print({1: 1.5, 2: 2} == {2: 2.0, 1: 1.5})
+
+    let big: {int: int} = {}
+    for i in 0..10000 {
+        big[i * 7] = i
+    }
+    for i in 0..5000 {
+        big.remove(i * 14)
+    }
+    let sum = 0
+    for key, value in big {
+        sum += key - value
+    }
+    print(big.len(), sum, big[7], big[14])
+    let sorted: [int] = []
+    for i in 0..1000 {
+        sorted.push((i * 7919) % 1000)
+    }
+    sorted.sort_by((a, b) => a < b)
+    let ordered = true
+    for i in 0..1000 {
+        ordered = ordered && sorted[i] == i
+    }
+    print(ordered)
+}

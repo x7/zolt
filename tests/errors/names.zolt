@@ -1,0 +1,25 @@
+struct User {
+    name: string
+    age: int
+}
+
+fn greet(user: User) -> string {
+    return "hi {user.nme}"
+}
+
+fn main() {
+    let usr = User { name: "Sam", agee: 3 }
+    const total = 1
+    total = 2
+    prnt("x")
+    print(totl)
+    let u = User { name: "Sam" }
+    let x = null
+    json.parse("1")
+    greet(1, 2)
+    greet("Sam")
+    [1, 2].length
+    [1, 2].forEach((x) => print(x))
+    let n: number = 3
+    "abc"[0]
+}

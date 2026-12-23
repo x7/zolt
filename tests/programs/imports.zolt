@@ -1,0 +1,18 @@
+import "./modules/shapes.zolt"
+import "./modules/shapes" as again
+
+fn main() {
+    const box = shapes.Box { width: 2, height: shapes.unit * 3 }
+    print(box, box.area(), again.square(4), shapes.names)
+    const kind: shapes.Kind = shapes.Kind.round(1.5)
+    print(match kind {
+        shapes.Kind.round(r) => "round {r}"
+        flat => "flat"
+    })
+    const make: fn(int) -> again.Box = again.square
+    print([1, 2].map(make).map((box) => box.area()))
+    print(shapes.largest([again.square(2), box, again.square(1)]))
+
+    const bag = shapes.Bag<int> { items: [1, 2] }
+    print(bag.mapped<string>((n) => "<{n}>"), shapes.empty<int>().len(), shapes.Bag<bool> {})
+}

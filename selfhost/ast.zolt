@@ -1,0 +1,160 @@
+// The syntax tree. Every `at` is a position in the source text.
+
+struct TypeExpr {
+    kind: TypeKind
+    at: int
+}
+
+enum TypeKind {
+    // Module (or ""), name and type arguments.
+    named(string, string, [TypeExpr])
+    array(TypeExpr)
+    map(TypeExpr, TypeExpr)
+    optional(TypeExpr)
+    result(TypeExpr)
+    function([TypeExpr], TypeExpr)
+}
+
+struct Param {
+    name: string
+    type: TypeExpr?
+}
+
+struct Function {
+    name: string
+    type_params: [string]
+    has_self: bool
+    params: [Param]
+    result: TypeExpr?
+    body: [Stmt]
+    is_extern: bool
+    at: int
+}
+
+struct Field {
+    name: string
+    type: TypeExpr
+    default: Expr?
+}
+
+struct Variant {
+    name: string
+    fields: [TypeExpr]
+}
+
+struct TypeDecl {
+    name: string
+    is_enum: bool
+    type_params: [string]
+    fields: [Field] = []
+    variants: [Variant] = []
+    methods: [Function] = []
+    at: int
+}
+
+struct Import {
+    path: string
+    alias: string
+    at: int
+}
+
+struct Global {
+    name: string
+    mutable: bool
+    type: TypeExpr?
+    value: Expr
+    at: int
+}
+
+struct Module {
+    imports: [Import] = []
+    functions: [Function] = []
+    types: [TypeDecl] = []
+    globals: [Global] = []
+}
+
+struct Stmt {
+    kind: StmtKind
+    at: int
+}
+
+enum StmtKind {
+    declare(string, bool, TypeExpr?, Expr)
+    // Target, arithmetic operator (or ""), value.
+    assign(Expr, string, Expr)
+    repeat(Condition, [Stmt])
+    each(string?, string, Expr, [Stmt])
+    give(Expr?)
+    leave
+    skip
+    start(Expr)
+    plain(Expr)
+}
+
+enum Condition {
+    test(Expr)
+    unwrap(string, Expr)
+}
+
+struct Expr {
+    kind: ExprKind
+    at: int
+}
+
+enum TextPart {
+    plain(string)
+    code(Expr)
+}
+
+struct Entry {
+    key: Expr
+    value: Expr
+}
+
+struct FieldValue {
+    name: string
+    value: Expr
+    at: int
+}
+
+enum ExprKind {
+    whole(int)
+    decimal(float)
+    truth(bool)
+    text([TextPart])
+    nothing
+    name(string, [TypeExpr])
+    list([Expr])
+    table([Entry])
+    make(TypeExpr, [FieldValue])
+    member(Expr, string, [TypeExpr])
+    index(Expr, Expr)
+    call(Expr, [Expr])
+    unary(string, Expr)
+    binary(string, Expr, Expr)
+    range(Expr, Expr, bool)
+    attempt(Expr)
+    branch(Condition, [Stmt], [Stmt]?)
+    choose(Expr, [Arm])
+    // The flag says whether the body was a single expression.
+    closure([Param], [Stmt], bool)
+    block([Stmt])
+}
+
+struct Arm {
+    pattern: Pattern
+    guard: Expr?
+    body: [Stmt]
+    at: int
+}
+
+enum Pattern {
+    any
+    bind(string)
+    whole(int)
+    truth(bool)
+    text(string)
+    nothing
+    variant(string, [Pattern])
+    either([Pattern])
+}

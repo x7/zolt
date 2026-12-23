@@ -1,0 +1,4 @@
+before
+panic: index 3 is out of range for an array of length 3
+  at panics/index.zolt:5:11
+exit 101

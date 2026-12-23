@@ -1,0 +1,36 @@
+enum Shape {
+    circle(float)
+    square(float)
+    empty
+}
+
+fn find(id: int) -> string? {
+    if id == 1 {
+        return "one"
+    }
+}
+
+fn load() -> int! {
+    return error("no")
+}
+
+fn use() -> int {
+    let a: int = find(1)
+    let b: string = 5
+    let c: int = 2.5
+    let d = 1 + "a"
+    let e = find(1) + "x"
+    let f = []
+    let g = none
+    load()
+    let h = try load()
+    let i = [1, "a"]
+    return 0
+}
+
+fn shapes(shape: Shape) -> float {
+    return match shape {
+        circle(r) => r
+        square => 1
+    }
+}

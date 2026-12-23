@@ -1,0 +1,159 @@
+enum Shape {
+    circle(float)
+    rect(float, float)
+    empty
+
+    fn area(self) -> float {
+        return match self {
+            circle(r) => 3.0 * r * r
+            rect(w, h) => w * h
+            empty => 0
+        }
+    }
+}
+
+enum Color {
+    red
+    green
+    blue
+}
+
+enum Tree<T> {
+    leaf
+    node(Tree<T>, T, Tree<T>)
+
+    fn insert(self, value: T) -> Tree<T> {
+        return match self {
+            leaf => Tree.node(Tree.leaf, value, Tree.leaf)
+            node(left, here, right) if value < here => Tree.node(left.insert(value), here, right)
+            node(left, here, right) => Tree.node(left, here, right.insert(value))
+        }
+    }
+
+    fn walk(self, visit: fn(T)) {
+        match self {
+            leaf => {}
+            node(left, here, right) => {
+                left.walk(visit)
+                visit(here)
+                right.walk(visit)
+            }
+        }
+    }
+}
+
+struct Stack<T> {
+    items: [T] = []
+
+    fn push(self, item: T) -> Stack<T> {
+        self.items.push(item)
+        return self
+    }
+
+    fn pop(self) -> T? {
+        return self.items.pop()
+    }
+}
+
+struct Pair<A, B> {
+    first: A
+    second: B
+
+    fn swap(self) -> Pair<B, A> {
+        return Pair { first: self.second, second: self.first }
+    }
+}
+
+struct Node {
+    value: int
+    next: Node?
+}
+
+struct Config {
+    name: string = "default"
+    size: int = 4 * 4
+    tag: string?
+
+    fn create() -> Config {
+        return Config {}
+    }
+}
+
+fn describe(n: int) -> string {
+    return match n {
+        0 => "zero"
+        1 | 2 | 3 => "few"
+        -1 => "minus one"
+        n if n > 100 => "lots: {n}"
+        _ => "some"
+    }
+}
+
+fn pair_up<A, B>(a: A, b: B) -> Pair<A, B> {
+    return Pair { first: a, second: b }
+}
+
+fn main() {
+    const shapes = [Shape.circle(2), Shape.rect(2, 3.5), Shape.empty]
+    for shape in shapes {
+        print(shape, shape.area())
+    }
+    print(shapes[0] == Shape.circle(2.0), shapes[1] == Shape.rect(2, 3))
+    print(Color.green, Color.red == Color.red, [Color.blue, Color.red], some(Color.red))
+    for n in [0, 2, -1, 500, 50] {
+        print(describe(n))
+    }
+
+    let tree: Tree<int> = Tree.leaf
+    for n in [5, 2, 8, 1, 9, 3] {
+        tree = tree.insert(n)
+    }
+    let seen: [int] = []
+    tree.walk((n) => seen.push(n))
+    print(seen)
+
+    let stack: Stack<string> = Stack {}
+    stack.push("a").push("b")
+    print(stack, stack.pop(), stack.pop(), stack.pop())
+    let numbers = Stack<int> { items: [1] }
+    print(numbers.push(2))
+    print(pair_up(1, "one").swap(), pair_up(1.5, true))
+
+    let list: Node? = none
+    for i in 0..3 {
+        list = Node { value: i, next: list }
+    }
+    print(list)
+    let here = list
+    let sum = 0
+    while let node = here {
+        sum += node.value
+        here = node.next
+    }
+    print(sum)
+
+    const config = Config.create()
+    config.size += 1
+    print(config, Config { name: "x", tag: "y" })
+
+    const word = "hello"
+    print(match word {
+        "hi" => 1
+        "hello" => 2
+        _ => 3
+    })
+    const pairs = [pair_up(true, 1), pair_up(false, 2)]
+    for pair in pairs {
+        const text = match pair.first {
+            true => "yes {pair.second}"
+            false => "no"
+        }
+        print(text)
+    }
+    const deep: Shape? = Shape.circle(1)
+    print(match deep {
+        some(circle(r)) => "circle {r}"
+        some(rect(_, _) | empty) => "other"
+        none => "nothing"
+    })
+}

@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["compiler", "runtime", "cli"]
+default-members = ["compiler", "runtime", "cli"]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+debug = false
+
+[profile.dev]
+panic = "abort"
+opt-level = 1

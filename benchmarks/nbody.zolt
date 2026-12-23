@@ -1,0 +1,64 @@
+import math
+
+struct Body {
+    x: float
+    y: float
+    z: float
+    vx: float
+    vy: float
+    vz: float
+    mass: float
+}
+
+fn energy(bodies: [Body]) -> float {
+    let total = 0.0
+    for i, a in bodies {
+        total += 0.5 * a.mass * (a.vx * a.vx + a.vy * a.vy + a.vz * a.vz)
+        for j in i + 1..bodies.len() {
+            const b = bodies[j]
+            const dx = a.x - b.x
+            const dy = a.y - b.y
+            const dz = a.z - b.z
+            total -= a.mass * b.mass / math.sqrt(dx * dx + dy * dy + dz * dz)
+        }
+    }
+    return total
+}
+
+fn advance(bodies: [Body], step: float) {
+    for i, a in bodies {
+        for j in i + 1..bodies.len() {
+            const b = bodies[j]
+            const dx = a.x - b.x
+            const dy = a.y - b.y
+            const dz = a.z - b.z
+            const squared = dx * dx + dy * dy + dz * dz
+            const force = step / (squared * math.sqrt(squared))
+            a.vx -= dx * b.mass * force
+            a.vy -= dy * b.mass * force
+            a.vz -= dz * b.mass * force
+            b.vx += dx * a.mass * force
+            b.vy += dy * a.mass * force
+            b.vz += dz * a.mass * force
+        }
+    }
+    for body in bodies {
+        body.x += step * body.vx
+        body.y += step * body.vy
+        body.z += step * body.vz
+    }
+}
+
+fn main() {
+    const bodies = [
+        Body { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, mass: 39.47 },
+        Body { x: 4.84, y: -1.16, z: -0.1, vx: 0.6, vy: 2.81, vz: -0.02, mass: 0.037 },
+        Body { x: 8.34, y: 4.12, z: -0.4, vx: -1.01, vy: 1.82, vz: 0.008, mass: 0.011 },
+        Body { x: 12.89, y: -15.11, z: -0.22, vx: 1.08, vy: 0.86, vz: -0.01, mass: 0.0017 },
+        Body { x: 15.37, y: -25.9, z: 0.17, vx: 0.97, vy: 0.59, vz: -0.03, mass: 0.002 },
+    ]
+    for _ in 0..5000000 {
+        advance(bodies, 0.01)
+    }
+    print(energy(bodies).fixed(9))
+}

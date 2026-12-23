@@ -1,0 +1,94 @@
+// What a web server does with crashes and with requests that aren't right.
+import http
+import net
+
+fn handle(request: http.Request) -> http.Response {
+    match request.path {
+        "/crash" => {
+            const items: [int] = []
+            return http.text("{items[0]}")
+        }
+        "/headers" => return http.Response {
+            headers: {"x-one": "a\r\nx-two: b", "bad name": "c", "Content-Length": "999"},
+            body: "ok",
+        }
+        "/empty" => return http.status(204, "never sent")
+        _ => return http.text("{request.method} {request.path} {request.body}")
+    }
+}
+
+// Sends something and returns all of the answer.
+fn raw(port: int, request: string) -> string! {
+    const connection = try net.connect("127.0.0.1", port)
+    connection.set_timeout(5000)
+    try connection.write(request)
+    let received = ""
+    while true {
+        const chunk = try connection.read()
+        if chunk == "" {
+            connection.close()
+            return received
+        }
+        received += chunk
+    }
+}
+
+fn main() -> void! {
+    const listener = try net.listen(0)
+    const port = listener.port()
+    const base = "http://127.0.0.1:{port}"
+    spawn http.serve_on(listener, handle)
+
+    // A crash only affects one request.
+    const crashed = try http.get("{base}/crash")
+    print(crashed.status, crashed.body)
+    print((try http.get("{base}/still-here")).body)
+
+    const headers = try http.get("{base}/headers")
+    print(headers.headers, headers.body)
+    print(try http.get("{base}/empty"))
+    const head = try http.send("HEAD", "{base}/head", {}, "")
+    print(head.headers["content-length"], head.body.len())
+
+    const end = "connection: close\r\n\r\n"
+    const requests = [
+        "POST /a HTTP/1.1\r\ncontent-length: 5\r\n{end}hello",
+        "POST /a HTTP/1.1\r\nexpect: 100-continue\r\ncontent-length: 5\r\n{end}hello",
+        "POST /a HTTP/1.1\r\ntransfer-encoding: chunked\r\n{end}3\r\nabc\r\n2;x=y\r\nde\r\n0\r\n\r\n",
+        "GET /a HTTP/1.1\r\nx: 1\r\nx: 2\r\n{end}",
+        // The é takes two bytes, which arrive in different chunks.
+        "POST /a HTTP/1.1\r\ntransfer-encoding: chunked\r\n{end}2\r\na{from_bytes([195])}\r\n2\r\n{from_bytes([169])}b\r\n0\r\n\r\n",
+        // Ways to say how long the body is that don't agree with each other.
+        "POST /a HTTP/1.1\r\ncontent-length: 5\r\ntransfer-encoding: chunked\r\n{end}0\r\n\r\n",
+        "POST /a HTTP/1.1\r\ncontent-length: 5\r\ncontent-length: 0\r\n{end}hello",
+        "POST /a HTTP/1.1\r\ncontent-length: +5\r\n{end}hello",
+        "POST /a HTTP/1.1\r\ncontent-length: 99999999999\r\n{end}",
+        "POST /a HTTP/1.1\r\ntransfer-encoding: gzip\r\n{end}",
+        "POST /a HTTP/1.1\r\ntransfer-encoding: chunked\r\n{end}3\r\nabcde\r\n0\r\n\r\n",
+        "GET /a HTTP/1.1\r\nx : 1\r\n{end}",
+        "GET /a b HTTP/1.1\r\n{end}",
+        "GET /a\r\n{end}",
+        "GET /a HTTP/1.1\r\nx: {"y".repeat(100000)}\r\n{end}",
+    ]
+    for request in requests {
+        const answer = try raw(port, request)
+        const lines = answer.lines()
+        print(lines[0], "|", lines[lines.len() - 1])
+    }
+
+    // Bytes that aren't text.
+    const rubbish = from_bytes([128, 200, 58, 128, 255, 13, 10, 13, 10])
+    print((try raw(port, rubbish)).lines()[0])
+    print((try raw(port, "GET /a HTTP/1.1\r\nx:{rubbish}")).lines()[0])
+    print((try raw(port, "POST /a HTTP/1.1\r\ncontent-length: 1\r\n{end}é")).lines()[0])
+
+    // Addresses and headers can't be used to add anything to a request.
+    print(http.get("{base}/a HTTP/1.1\r\nx-evil: 1"))
+    print(http.send("GET", base, {"a: b\r\nevil": "1"}, ""))
+    print(http.send("GET /x", base, {}, ""))
+    print((try http.get("{base}/ü?q=ü")).body)
+
+    listener.close()
+    listener.close()
+    print(http.get(base))
+}

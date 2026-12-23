@@ -1,0 +1,91 @@
+// TCP connections. Waiting on one lets other tasks run.
+
+extern fn zolt_net_listen(address: string, port: int) -> int!
+extern fn zolt_net_listen_secure(address: string, port: int, certificate: string, key: string) -> int!
+extern fn zolt_net_port(socket: int) -> int
+extern fn zolt_net_accept(socket: int) -> int!
+extern fn zolt_net_connect(host: string, port: int, timeout: int) -> int!
+extern fn zolt_net_secure(socket: int, host: string) -> void!
+extern fn zolt_net_set_timeout(socket: int, milliseconds: int)
+extern fn zolt_net_read(socket: int) -> string!
+extern fn zolt_net_write(socket: int, contents: string) -> void!
+extern fn zolt_net_close(socket: int)
+
+struct Connection {
+    socket: int
+
+    // Whatever has arrived, waiting if there is nothing yet. An empty string
+    // means the other side is done.
+    fn read(self) -> string! {
+        return zolt_net_read(self.socket)
+    }
+
+    fn write(self, contents: string) -> void! {
+        return zolt_net_write(self.socket, contents)
+    }
+
+    // Reading and writing fail when the other side does nothing for this many
+    // milliseconds. 0 means there is no limit, which is how it starts.
+    fn set_timeout(self, milliseconds: int) {
+        zolt_net_set_timeout(self.socket, milliseconds)
+    }
+
+    fn close(self) {
+        zolt_net_close(self.socket)
+    }
+}
+
+struct Listener {
+    socket: int
+
+    fn accept(self) -> Connection! {
+        return Connection { socket: try zolt_net_accept(self.socket) }
+    }
+
+    // This is 0 once the listener is closed.
+    fn port(self) -> int {
+        return zolt_net_port(self.socket)
+    }
+
+    fn close(self) {
+        zolt_net_close(self.socket)
+    }
+}
+
+// Listens on this machine only. Port 0 picks any free port.
+fn listen(port: int) -> Listener! {
+    return listen_on("127.0.0.1", port)
+}
+
+// Use the address "0.0.0.0" to accept connections from other machines.
+fn listen_on(address: string, port: int) -> Listener! {
+    return Listener { socket: try zolt_net_listen(address, port) }
+}
+
+// Accepts encrypted connections. The certificate and its key are the contents
+// of PEM files.
+fn listen_secure(address: string, port: int, certificate: string, key: string) -> Listener! {
+    return Listener { socket: try zolt_net_listen_secure(address, port, certificate, key) }
+}
+
+fn connect(host: string, port: int) -> Connection! {
+    return connect_within(host, port, 0)
+}
+
+// Like `connect`, with a timeout in milliseconds that also counts for reading
+// and writing later. See `set_timeout`.
+fn connect_within(host: string, port: int, timeout: int) -> Connection! {
+    return Connection { socket: try zolt_net_connect(host, port, timeout) }
+}
+
+// An encrypted connection, as used by https. This fails if the other side
+// can't prove that it is `host`.
+fn connect_secure(host: string, port: int, timeout: int) -> Connection! {
+    const connection = try connect_within(host, port, timeout)
+    const outcome = zolt_net_secure(connection.socket, host)
+    if let reason = outcome.problem() {
+        connection.close()
+        return error(reason)
+    }
+    return connection
+}

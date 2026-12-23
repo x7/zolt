@@ -1,0 +1,20 @@
+hi Zolt, 3 nested Zolt {braces} "quoted"
+Zolt! 4 6 5
+["a", "b", "", "c"] ["a", "b", "c"]
+trim| HELLO hello
+hell0 w0rld ababab
+true true false
+2 none
+el he llo
+42 none 2.5 7
+x-y ["one", "two", "three"] ["a", "b", "c"]
+005 ab..| hello
+[104, 233, 121] hi😀 😀
+true true true
+[a][ñ][b]
+tab	here 65
+["quote \" and \n"]
+0 1 0
+6 1 é 6
+true true 本
+169 ab

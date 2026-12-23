@@ -1,0 +1,56 @@
+// The suite runs this with SSL_CERT_FILE set to the authority that signed
+// the certificate, and again without it.
+import fs
+import http
+import net
+import os
+
+fn main() -> void! {
+    const certificate = try fs.read("certificates/localhost.pem")
+    const key = try fs.read("certificates/key.pem")
+    const listener = try net.listen_secure("127.0.0.1", 0, certificate, key)
+    const port = listener.port()
+    spawn http.serve_on(listener, (request) => {
+        if request.path == "/big" {
+            return http.text("x".repeat(3000000))
+        }
+        return http.text("{request.method} {request.path} {request.body.len()}")
+    })
+
+    const base = "https://localhost:{port}"
+    if os.args().len() > 0 {
+        print(http.get(base))
+        return ok()
+    }
+    print((try http.get("{base}/hello")).body)
+    print((try http.get("{base}/big")).body.len())
+    print((try http.post("{base}/up", "y".repeat(2000000), "text/plain")).body)
+
+    // The certificate is for localhost only.
+    print(http.get("https://127.0.0.1:{port}"))
+    // Something that isn't encrypted at all.
+    print(http.get("http://127.0.0.1:{port}").is_err())
+    const plain = try net.listen(0)
+    spawn {
+        if let connection = plain.accept() {
+            let _ = connection.write("HTTP/1.1 200 OK\r\n\r\n")
+            connection.close()
+        }
+    }
+    print(http.get("https://localhost:{plain.port()}").is_err())
+    print(net.listen_secure("127.0.0.1", 0, "nonsense", key).is_err())
+    print(net.listen_secure("127.0.0.1", 0, certificate, "nonsense").is_err())
+
+    // Many at the same time.
+    const sizes = channel<int>()
+    for i in 0..30 {
+        spawn { sizes.send((http.get("{base}/{i}") ?? http.text("")).body.len()) }
+    }
+    let total = 0
+    for _ in 0..30 {
+        total += sizes.recv() ?? 0
+    }
+    print(total)
+    listener.close()
+    print(http.get(base))
+}

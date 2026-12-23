@@ -1,0 +1,12 @@
+extern fn zolt_time_now() -> int
+extern fn zolt_time_clock() -> float
+
+// Milliseconds since 1970.
+fn now() -> int {
+    return zolt_time_now()
+}
+
+// A precise clock in milliseconds, for measuring how long things take.
+fn clock() -> float {
+    return zolt_time_clock()
+}

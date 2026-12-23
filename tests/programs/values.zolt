@@ -1,0 +1,67 @@
+// Structs that stay in one function are split into plain variables. These
+// cases make sure that never changes what a program does.
+
+struct Vec {
+    x: float
+    y: float
+
+    fn add(self, other: Vec) -> Vec {
+        return Vec { x: self.x + other.x, y: self.y + other.y }
+    }
+
+    fn scale(self, by: float) -> Vec {
+        return Vec { x: self.x * by, y: self.y * by }
+    }
+
+    fn swap(self) -> Vec {
+        return Vec { x: self.y, y: self.x }
+    }
+
+    fn move_right(self) {
+        self.x += 1
+    }
+}
+
+struct Box {
+    value: int
+}
+
+fn bump(box: Box) -> int {
+    box.value += 1
+    return box.value
+}
+
+fn keep(box: Box) -> Box {
+    return box
+}
+
+fn main() {
+    let v = Vec { x: 1, y: 2 }
+    v = Vec { x: v.y, y: v.x }
+    print(v.x, v.y)
+    v = v.swap().add(v).scale(2)
+    print(v.x, v.y)
+    for _ in 0..3 {
+        v = v.add(Vec { x: 1, y: 0.5 })
+    }
+    print(v.x, v.y)
+    v.move_right()
+    print(v)
+
+    const a = Box { value: 1 }
+    const b = a
+    b.value = 5
+    print(a.value, bump(a), a.value, b.value)
+    const c = keep(a)
+    c.value += 10
+    print(a, a == c, a == Box { value: 16 })
+
+    const boxes: [Box] = []
+    for i in 0..3 {
+        const box = Box { value: i }
+        box.value *= 2
+        boxes.push(box)
+        box.value += 1
+    }
+    print(boxes)
+}

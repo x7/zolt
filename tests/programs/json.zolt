@@ -1,0 +1,26 @@
+import json
+
+const source = "\{\"name\": \"Zolt\", \"tags\": [\"fast\", \"small\"], \"size\": 1.5, \"count\": 12, \"ok\": true, \"none\": null, \"text\": \"a\\n\\u00e9\\ud83d\\ude00\\\"\", \"empty\": \{\}, \"list\": []\}"
+
+fn main() -> void! {
+    const value = try json.parse(source)
+    print(value.get("name"), value.get("count"), value.get("missing"))
+    if let tags = value.get("tags") {
+        for tag in tags.as_list() ?? [] {
+            print(tag.as_text() ?? "?")
+        }
+    }
+    print((value.get("text") ?? json.Value.null).as_text() ?? "")
+    const text = json.stringify(value)
+    print(text)
+    print(try json.parse(text) == value)
+    print(json.pretty(value))
+    for bad in ["", "[1,", "\{\"a\" 1\}", "[01]", "nul", "\"abc", "[1] x", "\{\"a\":1,\}", "\n\n  [1, @]", "1.", "\"\\x\""] {
+        print(match json.parse(bad) {
+            ok(value) => "accepted {value}"
+            err(reason) => reason
+        })
+    }
+    print(json.parse("[-0.5, 1e3, -12, 1E-2]"))
+    print(json.parse("[".repeat(100000)))
+}

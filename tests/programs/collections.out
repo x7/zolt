@@ -1,0 +1,22 @@
+[10, 5, 2] 4 10 5 [10, 5, 2]
+[2, 5, 10] 17 true 2
+[10, 20] 17.5
+2 [99, 5, 10] [5, 10] [99]
+[10, 5, 99] 10 99 none
+true false 10
+["fig", "pear", "kiwi", "banana"]
+["banana", "fig", "kiwi", "pear"]
+["banana", "kiwi", "pear", "fig"]
+[-1.0, 2.5, 3.0] 4.5
+[[1, 2], [7, 4]] true
+[] none none 
+[1, 2, 3] [1, none]
+{"sam": 25, "alex": 30, "kim": 19} 3 25 none -1
+true true false {"alex": 30, "kim": 19}
+alex 30
+kim 19
+alex kim ["alex", "kim"] [30, 19]
+{Point { x: 1, y: 2 }: "b"} b none
+true
+5000 150000000 1 none
+true

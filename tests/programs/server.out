@@ -1,0 +1,24 @@
+500 something went wrong
+GET /still-here 
+{"x-one": "a  x-two: b", "content-length": "2", "connection": "close"} ok
+Response { status: 204, headers: {"content-type": "text/plain; charset=utf-8", "connection": "close"}, body: "" }
+11 0
+HTTP/1.1 200 OK | POST /a hello
+HTTP/1.1 100 Continue | POST /a hello
+HTTP/1.1 200 OK | POST /a abcde
+HTTP/1.1 200 OK | GET /a 
+HTTP/1.1 200 OK | POST /a aéb
+HTTP/1.1 400 Bad Request | bad transfer encoding
+HTTP/1.1 400 Bad Request | bad content length
+HTTP/1.1 400 Bad Request | bad content length
+HTTP/1.1 413 Content Too Large | the request is too big
+HTTP/1.1 400 Bad Request | bad transfer encoding
+HTTP/1.1 400 Bad Request | bad chunk
+HTTP/1.1 400 Bad Request | bad header
+HTTP/1.1 400 Bad Request | bad request
+HTTP/1.1 400 Bad Request | bad request
+HTTP/1.1 413 Content Too Large | the request is too big
+HTTP/1.1 400 Bad Request
+GET /crash crashed: index 0 is out of range for an array of length 0 (at programs/server.zolt:9:32)
+error: timed out
+exit 1

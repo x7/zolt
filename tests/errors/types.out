@@ -1,0 +1,84 @@
+error: this function has to return `string?`
+  --> errors/types.zolt:11:1
+   |
+11 | }
+   | ^ but it can get here without returning anything
+
+error: expected `int`, found `string?`
+  --> errors/types.zolt:18:18
+   |
+18 |     let a: int = find(1)
+   |                  ^^^^^^^
+
+error: expected `string`, found `int`
+  --> errors/types.zolt:19:21
+   |
+19 |     let b: string = 5
+   |                     ^
+   help: put it in a string with `"{...}"`
+
+error: expected `int`, found `float`
+  --> errors/types.zolt:20:18
+   |
+20 |     let c: int = 2.5
+   |                  ^^^
+   help: use `int(...)` to drop the decimals
+
+error: `+` doesn't work on `int` and `string`
+  --> errors/types.zolt:21:13
+   |
+21 |     let d = 1 + "a"
+   |             ^^^^^^^
+   help: build the text with `"{a}{b}"` instead
+
+error: `+` doesn't work on `string?` and `string`
+  --> errors/types.zolt:22:13
+   |
+22 |     let e = find(1) + "x"
+   |             ^^^^^^^^^^^^^
+   help: one side might be `none`; handle that with `??`
+
+error: it isn't clear what this empty array will hold
+  --> errors/types.zolt:23:13
+   |
+23 |     let f = []
+   |             ^^
+   help: add a type, like `let items: [int] = []`
+
+error: it isn't clear what type this `none` is
+  --> errors/types.zolt:24:13
+   |
+24 |     let g = none
+   |             ^^^^
+   help: add a type, like `let name: string? = none`
+
+error: this can fail, but the error is never looked at
+  --> errors/types.zolt:25:5
+   |
+25 |     load()
+   |     ^^^^^^
+   help: put `try` in front to pass the error on, or `let _ =` to ignore it
+
+error: `try` passes errors on, but this function can't return one
+  --> errors/types.zolt:26:13
+   |
+26 |     let h = try load()
+   |             ^^^^^^^^^^
+   help: make its return type end in `!`, like `-> int!` or `-> void!`
+
+error: this is `string`, but the items before it are `int`
+  --> errors/types.zolt:27:17
+   |
+27 |     let i = [1, "a"]
+   |                 ^^^
+   help: everything in an array or map has to have the same type
+
+error: `square` carries 1 value
+  --> errors/types.zolt:34:9
+   |
+34 |         square => 1
+   |         ^^^^^^
+   help: name them, like `square(_)`
+
+found 12 mistakes
+exit 1

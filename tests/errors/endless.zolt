@@ -1,0 +1,14 @@
+struct Box<T> {
+    value: T
+}
+
+fn wrap<T>(value: T, depth: int) -> int {
+    if depth == 0 {
+        return 0
+    }
+    return wrap(Box { value }, depth - 1)
+}
+
+fn main() {
+    print(wrap(1, 3))
+}

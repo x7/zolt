@@ -1,0 +1,8 @@
+error: `=` assigns a value
+ --> errors/condition.zolt:2:10
+  |
+2 |     if a = 1 {
+  |          ^
+  help: use `==` to compare two values
+
+exit 1

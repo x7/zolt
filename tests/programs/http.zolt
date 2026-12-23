@@ -1,0 +1,63 @@
+import http
+import net
+
+fn handle(request: http.Request) -> http.Response {
+    if request.path == "/hello" {
+        return http.text("hi {request.query["name"] ?? "nobody"}")
+    }
+    if request.path == "/echo" {
+        return http.json(request.method + ":" + request.body)
+    }
+    if request.path == "/slow" {
+        sleep(50)
+        return http.text("slow")
+    }
+    if request.path == "/big" {
+        return http.text("x".repeat(3000000))
+    }
+    return http.status(404, "nothing at {request.path}")
+}
+
+fn main() -> void! {
+    const listener = try net.listen(0)
+    const base = "http://127.0.0.1:{listener.port()}"
+    spawn http.serve_on(listener, handle)
+
+    const hello = try http.get("{base}/hello?name=Sam+%26+Kim&x")
+    print(hello.status, hello.body, hello.headers["content-type"])
+    print((try http.post("{base}/echo", "some text", "text/plain")).body)
+    print(try http.get("{base}/a%20b"))
+    print((try http.get("{base}/big")).body.len())
+
+    // Slow requests at the same time don't hold each other up.
+    const done = channel<string>()
+    spawn { done.send((http.get("{base}/slow") ?? http.text("failed")).body) }
+    spawn { done.send((http.get("{base}/hello") ?? http.text("failed")).body) }
+    print(done.recv(), done.recv())
+
+    // Many at once.
+    const all = channel<int>()
+    for i in 0..100 {
+        spawn { all.send((http.get("{base}/hello?name={i}") ?? http.text("")).body.len()) }
+    }
+    let total = 0
+    for _ in 0..100 {
+        total += all.recv() ?? 0
+    }
+    print(total)
+
+    // Two requests on one connection, then rubbish.
+    const connection = try net.connect("127.0.0.1", listener.port())
+    try connection.write("GET /hello HTTP/1.1\r\n\r\nGET /nope HTTP/1.1\r\n\r\n")
+    let received = ""
+    while !received.contains("/nope") {
+        received += try connection.read()
+    }
+    print(received.split("HTTP/1.1 ").len() - 1, received.contains("404 Not Found"))
+    try connection.write("rubbish\r\n\r\n")
+    print((try connection.read()).lines()[0])
+    connection.close()
+
+    print(http.get("ftp://example.com"))
+    print(http.get("http://127.0.0.1:1/"))
+}

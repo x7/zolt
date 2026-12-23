@@ -1,0 +1,15 @@
+error: there is nothing called `totl` here
+ --> errors/closures.zolt:6:15
+  |
+6 |         print(totl)
+  |               ^^^^
+  help: did you mean `total`?
+
+error: there is nothing called `missing` here
+ --> errors/closures.zolt:8:35
+  |
+8 |     [1, 2].map((n) => n + total + missing)
+  |                                   ^^^^^^^
+
+found 2 mistakes
+exit 1

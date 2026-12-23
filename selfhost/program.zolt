@@ -1,0 +1,295 @@
+// Loads files, and collects what they declare.
+
+import fs
+import "./ast.zolt"
+import "./lexer.zolt"
+import "./parser.zolt"
+import "./types.zolt"
+
+struct TypeInfo {
+    name: string
+    is_enum: bool
+    params: [string]
+    module: int
+    decl: ast.TypeDecl
+    // Types of fields, or of the values in each variant.
+    fields: [types.Type] = []
+    variants: [[types.Type]] = []
+    methods: {string: FunctionInfo} = {}
+
+    fn find_variant(self, name: string) -> int? {
+        return self.decl.variants.find_index((variant) => variant.name == name)
+    }
+
+    fn find_field(self, name: string) -> int? {
+        return self.decl.fields.find_index((field) => field.name == name)
+    }
+
+    // Enums whose variants carry nothing are stored as a plain number.
+    fn is_plain(self) -> bool {
+        return self.is_enum && self.variants.all((fields) => fields.len() == 0)
+    }
+}
+
+struct FunctionInfo {
+    name: string
+    module: int
+    decl: ast.Function
+    type_params: [string]
+    params: [types.Type]
+    result: types.Type
+    id: int
+}
+
+struct GlobalInfo {
+    name: string
+    module: int
+    decl: ast.Global
+    id: int
+    type: types.Type?
+}
+
+struct ModuleInfo {
+    source: lexer.Source
+    ast: ast.Module
+    is_library: bool
+    imports: {string: int} = {}
+    functions: {string: FunctionInfo} = {}
+    types: {string: int} = {}
+    globals: {string: GlobalInfo} = {}
+}
+
+struct Program {
+    std_folder: string
+    modules: [ModuleInfo] = []
+    // Modules in the order their globals are set up.
+    order: [int] = []
+    known: {string: int} = {}
+    types: [TypeInfo] = []
+    functions: [FunctionInfo] = []
+    globals: [GlobalInfo] = []
+
+    fn load(self, path: string, is_library: bool) -> int {
+        if let index = self.known[path] {
+            return index
+        }
+        const text = match fs.read(path) {
+            ok(text) => text.replace("\r\n", "\n")
+            err(reason) => {
+                lexer.Source { path, text: "" }.fail(0, reason)
+            }
+        }
+        const source = lexer.Source { path, text }
+        const index = self.modules.len()
+        self.known[path] = index
+        const module = ModuleInfo { source, ast: parser.parse(source), is_library }
+        self.modules.push(module)
+        for item in module.ast.imports {
+            const std_path = "{self.std_folder}/{item.path}.zolt"
+            const is_file = item.path.starts_with(".") || item.path.starts_with("/")
+            if !is_file && !fs.exists(std_path) {
+                source.fail(item.at, "there is no module called `{item.path}`")
+            }
+            const target = if is_file { resolve(path, item.path) } else { std_path }
+            module.imports[item.alias] = self.load(target, !is_file)
+        }
+        self.order.push(index)
+        return index
+    }
+
+    fn declare(self) {
+        for index, module in self.modules {
+            for decl in module.ast.types {
+                module.types[decl.name] = self.types.len()
+                self.types.push(TypeInfo {
+                    name: decl.name,
+                    is_enum: decl.is_enum,
+                    params: decl.type_params,
+                    module: index,
+                    decl,
+                })
+            }
+        }
+        for info in self.types {
+            const resolve = (type: ast.TypeExpr) => self.resolve(type, info.module, info.params)
+            for field in info.decl.fields {
+                info.fields.push(resolve(field.type))
+            }
+            for variant in info.decl.variants {
+                info.variants.push(variant.fields.map(resolve))
+            }
+        }
+        for index, module in self.modules {
+            for decl in module.ast.functions {
+                module.functions[decl.name] = self.declare_function(index, decl, [], none)
+            }
+        }
+        for id, info in self.types {
+            const self_type = types.Type.named(id, types.params_to_types(info.params))
+            for decl in info.decl.methods {
+                info.methods[decl.name] = self.declare_function(info.module, decl, info.params, self_type)
+            }
+        }
+        for index in self.order {
+            const module = self.modules[index]
+            for decl in module.ast.globals {
+                const info = GlobalInfo { name: decl.name, module: index, decl, id: self.globals.len() }
+                module.globals[decl.name] = info
+                self.globals.push(info)
+            }
+        }
+    }
+
+    fn declare_function(
+        self,
+        module: int,
+        decl: ast.Function,
+        outer_params: [string],
+        self_type: types.Type?,
+    ) -> FunctionInfo {
+        const type_params = outer_params.concat(decl.type_params)
+        const params = decl.params.map((param) => {
+            if let type = param.type {
+                return self.resolve(type, module, type_params)
+            }
+            if let type = self_type {
+                return type
+            }
+            self.modules[module].source.fail(decl.at, "parameter `{param.name}` needs a type")
+        })
+        let result = types.Type.void
+        if let type = decl.result {
+            result = self.resolve(type, module, type_params)
+        }
+        const info = FunctionInfo {
+            name: decl.name,
+            module,
+            decl,
+            type_params,
+            params,
+            result,
+            id: self.functions.len(),
+        }
+        self.functions.push(info)
+        return info
+    }
+
+    fn resolve(self, type: ast.TypeExpr, module: int, params: [string]) -> types.Type {
+        const inner = (type: ast.TypeExpr) => self.resolve(type, module, params)
+        return match type.kind {
+            array(item) => types.Type.array(inner(item))
+            map(key, value) => types.Type.map(inner(key), inner(value))
+            optional(item) => types.Type.optional(inner(item))
+            result(item) => types.Type.result(inner(item))
+            function(inputs, output) => types.Type.function(inputs.map(inner), inner(output))
+            named(qualifier, name, arguments) => {
+                const resolved = arguments.map(inner)
+                if qualifier == "" {
+                    if params.contains(name) {
+                        return types.Type.param(name)
+                    }
+                    match name {
+                        "int" => return types.Type.int
+                        "float" => return types.Type.float
+                        "bool" => return types.Type.bool
+                        "string" => return types.Type.string
+                        "void" => return types.Type.void
+                        "never" => return types.Type.never
+                        "Channel" => return types.Type.channel(resolved[0])
+                        _ => {}
+                    }
+                }
+                const id = self.find_type(module, qualifier, name)
+                if id < 0 {
+                    self.modules[module].source.fail(type.at, "there is no type called `{name}`")
+                }
+                if self.types[id].params.len() != resolved.len() {
+                    self.modules[module].source.fail(type.at, "`{name}` has the wrong number of type arguments")
+                }
+                types.Type.named(id, resolved)
+            }
+        }
+    }
+
+    fn find_type(self, module: int, qualifier: string, name: string) -> int {
+        let scope = module
+        if qualifier != "" {
+            scope = self.modules[module].imports[qualifier] ?? -1
+            if scope < 0 {
+                return -1
+            }
+        }
+        return self.modules[scope].types[name] ?? -1
+    }
+
+    // ----- Facts about types -----
+
+    fn show(self, type: types.Type) -> string {
+        const all = (items: [types.Type]) => items.map((item) => self.show(item)).join(", ")
+        return match type {
+            array(item) => "[{self.show(item)}]"
+            map(key, value) => "\{{self.show(key)}: {self.show(value)}\}"
+            optional(inner) => "({self.show(inner)})?"
+            result(inner) => "({self.show(inner)})!"
+            channel(item) => "Channel<{self.show(item)}>"
+            function(params, output) => "fn({all(params)}) -> {self.show(output)}"
+            // The number keeps types with the same name apart.
+            named(id, arguments) => "{self.types[id].name}#{id}<{all(arguments)}>"
+            param(name) => name
+            nothing => "none"
+            failure => "error"
+            _ => str(type)
+        }
+    }
+
+    fn is_pointer(self, type: types.Type) -> bool {
+        return match type {
+            int | float | bool | void | never => false
+            named(id, _) => !self.types[id].is_plain()
+            _ => true
+        }
+    }
+
+    // Optionals of plain values and of other optionals need a box, because
+    // zero is a valid value for them.
+    fn is_boxed(self, inner: types.Type) -> bool {
+        const is_optional = match inner {
+            optional(_) => true
+            _ => false
+        }
+        return is_optional || !self.is_pointer(inner)
+    }
+
+    fn bindings_for(self, id: int, arguments: [types.Type]) -> {string: types.Type} {
+        let bindings: {string: types.Type} = {}
+        for i, name in self.types[id].params {
+            bindings[name] = arguments[i]
+        }
+        return bindings
+    }
+
+    fn field_types(self, id: int, arguments: [types.Type]) -> [types.Type] {
+        const bindings = self.bindings_for(id, arguments)
+        return self.types[id].fields.map((type) => types.substitute(type, bindings))
+    }
+
+    fn variant_types(self, id: int, arguments: [types.Type], index: int) -> [types.Type] {
+        const bindings = self.bindings_for(id, arguments)
+        return self.types[id].variants[index].map((type) => types.substitute(type, bindings))
+    }
+}
+
+// Finds `./other.zolt` as seen from another file.
+fn resolve(from: string, path: string) -> string {
+    let parts = if path.starts_with("/") { [""] } else { from.split("/") }
+    parts.pop()
+    for part in path.split("/") {
+        if part == ".." && parts.len() > 0 && parts[parts.len() - 1] != ".." {
+            parts.pop()
+        } else if part != "." {
+            parts.push(part)
+        }
+    }
+    const joined = parts.join("/")
+    return if joined.ends_with(".zolt") { joined } else { joined + ".zolt" }
+}

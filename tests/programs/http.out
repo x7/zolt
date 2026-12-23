@@ -1,0 +1,10 @@
+200 hi Sam & Kim text/plain; charset=utf-8
+POST:some text
+Response { status: 404, headers: {"content-type": "text/plain; charset=utf-8", "content-length": "15", "connection": "close"}, body: "nothing at /a b" }
+3000000
+hi nobody slow
+490
+2 true
+HTTP/1.1 400 Bad Request
+err("the address has to start with http:// or https://")
+err("connection refused")

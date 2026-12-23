@@ -1,0 +1,95 @@
+{
+  "name": "Zolt",
+  "scopeName": "source.zolt",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#string" },
+        { "include": "#declaration" },
+        { "include": "#number" },
+        { "include": "#keyword" },
+        { "include": "#type" },
+        { "include": "#call" },
+        { "include": "#operator" }
+      ]
+    },
+    "comment": {
+      "name": "comment.line.double-slash.zolt",
+      "match": "//.*$"
+    },
+    "string": {
+      "name": "string.quoted.double.zolt",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.zolt",
+          "match": "\\\\(u\\{[0-9A-Fa-f]+\\}|.)"
+        },
+        {
+          "name": "meta.interpolation.zolt",
+          "begin": "\\{",
+          "end": "\\}",
+          "beginCaptures": { "0": { "name": "punctuation.section.interpolation.begin.zolt" } },
+          "endCaptures": { "0": { "name": "punctuation.section.interpolation.end.zolt" } },
+          "contentName": "source.zolt",
+          "patterns": [{ "include": "#braces" }, { "include": "#code" }]
+        }
+      ]
+    },
+    "braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [{ "include": "#braces" }, { "include": "#code" }]
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(fn)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.zolt" },
+            "2": { "name": "entity.name.function.zolt" }
+          }
+        },
+        {
+          "match": "\\b(struct|enum)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.zolt" },
+            "2": { "name": "entity.name.type.zolt" }
+          }
+        }
+      ]
+    },
+    "number": {
+      "name": "constant.numeric.zolt",
+      "match": "\\b(0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9_]+)?)\\b"
+    },
+    "keyword": {
+      "patterns": [
+        {
+          "name": "keyword.control.zolt",
+          "match": "\\b(if|else|while|for|in|match|return|break|continue|try|spawn|import|as|test(?=\\s*\"))\\b"
+        },
+        { "name": "keyword.declaration.zolt", "match": "\\b(let|const|fn|struct|enum|extern)\\b" },
+        { "name": "constant.language.zolt", "match": "\\b(true|false|none)\\b" },
+        { "name": "variable.language.self.zolt", "match": "\\bself\\b" }
+      ]
+    },
+    "type": {
+      "patterns": [
+        { "name": "support.type.primitive.zolt", "match": "\\b(int|float|bool|string|void|never)\\b(?!\\s*\\()" },
+        { "name": "entity.name.type.zolt", "match": "\\b[A-Z]\\w*\\b" }
+      ]
+    },
+    "call": {
+      "name": "entity.name.function.call.zolt",
+      "match": "\\b[a-z_]\\w*(?=\\s*\\()"
+    },
+    "operator": {
+      "name": "keyword.operator.zolt",
+      "match": "=>|->|\\?\\?|&&|\\|\\||[=!<>]=|[-+*/%]=?|[<>=!?&|^~]|\\.\\.=?"
+    }
+  }
+}

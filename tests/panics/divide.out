@@ -1,0 +1,3 @@
+panic: division by zero
+  at panics/divide.zolt:1:33
+exit 101

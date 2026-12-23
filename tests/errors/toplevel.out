@@ -1,0 +1,8 @@
+error: expected a declaration, found `print`
+ --> errors/toplevel.zolt:1:1
+  |
+1 | print("hi")
+  | ^^^^^
+  help: code that runs has to be inside a function, like `fn main() { ... }`
+
+exit 1

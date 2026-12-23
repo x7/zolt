@@ -1,0 +1,118 @@
+// The types of Zolt values.
+
+enum Type {
+    int
+    float
+    bool
+    string
+    void
+    // Code that doesn't finish, a bare `none`, and a bare `error(...)`.
+    never
+    nothing
+    failure
+    array(Type)
+    map(Type, Type)
+    optional(Type)
+    result(Type)
+    channel(Type)
+    function([Type], Type)
+    // A struct or enum by number, with its type arguments.
+    named(int, [Type])
+    param(string)
+}
+
+fn substitute(type: Type, bindings: {string: Type}) -> Type {
+    const all = (types: [Type]) => types.map((type) => substitute(type, bindings))
+    return match type {
+        param(name) => bindings[name] ?? type
+        array(item) => Type.array(substitute(item, bindings))
+        map(key, value) => Type.map(substitute(key, bindings), substitute(value, bindings))
+        optional(inner) => Type.optional(substitute(inner, bindings))
+        result(inner) => Type.result(substitute(inner, bindings))
+        channel(item) => Type.channel(substitute(item, bindings))
+        function(params, output) => Type.function(all(params), substitute(output, bindings))
+        named(id, arguments) => Type.named(id, all(arguments))
+        _ => type
+    }
+}
+
+// Whether every part of the type is known.
+fn is_complete(type: Type) -> bool {
+    return match type {
+        param(_) | nothing | failure => false
+        array(inner) => is_complete(inner)
+        optional(inner) => is_complete(inner)
+        result(inner) => is_complete(inner)
+        channel(inner) => is_complete(inner)
+        map(key, value) => is_complete(key) && is_complete(value)
+        function(params, output) => params.all((type) => is_complete(type)) && is_complete(output)
+        named(_, arguments) => arguments.all((type) => is_complete(type))
+        _ => true
+    }
+}
+
+// Works out type parameters by lining up a declared type with a real one.
+fn bind(declared: Type, actual: Type, bindings: {string: Type}) {
+    const all = (left: [Type], right: [Type]) => {
+        for i in 0..min(left.len(), right.len()) {
+            bind(left[i], right[i], bindings)
+        }
+    }
+    match declared {
+        param(name) => {
+            if is_complete(actual) && actual != Type.never && !bindings.contains(name) {
+                bindings[name] = actual
+            }
+        }
+        array(left) => match actual {
+            array(right) => bind(left, right, bindings)
+            _ => {}
+        }
+        channel(left) => match actual {
+            channel(right) => bind(left, right, bindings)
+            _ => {}
+        }
+        // A plain value can be passed where an optional is wanted.
+        optional(left) => match actual {
+            optional(right) => bind(left, right, bindings)
+            _ => bind(left, actual, bindings)
+        }
+        result(left) => match actual {
+            result(right) => bind(left, right, bindings)
+            _ => bind(left, actual, bindings)
+        }
+        map(left_key, left_value) => match actual {
+            map(right_key, right_value) => {
+                bind(left_key, right_key, bindings)
+                bind(left_value, right_value, bindings)
+            }
+            _ => {}
+        }
+        function(left, left_result) => match actual {
+            function(right, right_result) => {
+                all(left, right)
+                bind(left_result, right_result, bindings)
+            }
+            _ => {}
+        }
+        named(left_id, left) => match actual {
+            named(right_id, right) if left_id == right_id => all(left, right)
+            _ => {}
+        }
+        _ => {}
+    }
+}
+
+fn params_to_types(names: [string]) -> [Type] {
+    return names.map((name) => Type.param(name))
+}
+
+// Looks through optionals and results, so a list works where an optional list
+// is expected.
+fn unwrap_hint(hint: Type?) -> Type? {
+    return match hint {
+        some(optional(inner)) => unwrap_hint(inner)
+        some(result(inner)) => unwrap_hint(inner)
+        _ => hint
+    }
+}

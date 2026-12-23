@@ -1,0 +1,15 @@
+["one", "two"] true true false
+["a.txt", "inner"]
+false true
+[] none
+true
+a b err("could not run zolt-no-such-program: no such file or directory")
+true
+false
+4.0 1024.0 0.0 true
+3.1416 1.0 true
+true 7 none
+1326 52
+true true true
+true {"x": [Item { name: "a", size: 1 }]}
+10 true true

@@ -1,0 +1,8 @@
+error: this string is never closed
+ --> errors/string.zolt:2:11
+  |
+2 |     print("never closed)
+  |           ^
+  help: add a closing `"`
+
+exit 1

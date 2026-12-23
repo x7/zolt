@@ -1,0 +1,18 @@
+[package]
+name = "zolt"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "The zolt command, for a small and fast programming language"
+
+[[bin]]
+name = "zolt"
+path = "src/main.rs"
+
+[dependencies]
+zolt_compiler = { path = "../compiler" }
+zolt_runtime = { path = "../runtime" }
+
+[target.'cfg(windows)'.dependencies]
+memchr = "2"
+object = { version = "0.40", default-features = false, features = ["read_core", "coff"] }

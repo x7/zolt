@@ -1,0 +1,16 @@
+// Connecting has to work as the very first thing a program does.
+import net
+
+fn main() -> void! {
+    print(net.connect("127.0.0.1", 1))
+
+    const listener = try net.listen(0)
+    spawn {
+        if let connection = net.connect("127.0.0.1", listener.port()) {
+            let _ = connection.write("hi")
+            connection.close()
+        }
+    }
+    const connection = try listener.accept()
+    print(try connection.read())
+}

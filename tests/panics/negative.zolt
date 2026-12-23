@@ -1,0 +1,4 @@
+fn main() {
+    const items = [1]
+    items[-1] = 2
+}

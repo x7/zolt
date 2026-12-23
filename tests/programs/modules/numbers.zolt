@@ -1,0 +1,4 @@
+// Imported by shapes.zolt.
+fn one() -> int {
+    return 1
+}

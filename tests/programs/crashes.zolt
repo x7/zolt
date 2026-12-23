@@ -1,0 +1,48 @@
+// A crash inside `attempt` only ends what it was doing.
+struct Counter {
+    value: int
+}
+
+fn item(index: int) -> int {
+    const items = [1, 2]
+    return items[index]
+}
+
+fn main() {
+    print(attempt(() => item(1)), attempt(() => item(5)))
+    print(attempt(() => 1 / (item(0) - 1)))
+    print(attempt(() => "ab".repeat(9000000000000000000)))
+    print(attempt(() => channel<int>(9000000000000000000).len()))
+    print(attempt(() => {
+        assert(item(0) == 2)
+        return "not reached"
+    }))
+
+    // They can be nested.
+    print(attempt(() => attempt(() => item(9)).is_err()))
+    print(attempt(() => attempt(() => item(9)) ?? item(8)))
+
+    // Other tasks keep going, and what was changed stays changed.
+    const numbers = channel<int>(1)
+    const counter = Counter { value: 0 }
+    print(attempt(() => {
+        spawn {
+            sleep(5)
+            numbers.send(4)
+        }
+        return numbers.recv()
+    }))
+    const outcome = attempt(() => {
+        counter.value += 1
+        yield_now()
+        print("text {counter.value} {item(3)}")
+    })
+    print(outcome.problem().is_some(), counter)
+    print("text {counter.value}", attempt(() => print("void")))
+
+    let total = 0
+    for i in 0..5000 {
+        total += attempt(() => item(i % 3)) ?? 10
+    }
+    print(total)
+}

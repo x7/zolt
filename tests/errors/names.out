@@ -1,0 +1,97 @@
+error: `User` has no field called `nme`
+ --> errors/names.zolt:7:22
+  |
+7 |     return "hi {user.nme}"
+  |                      ^^^
+  help: did you mean `name`?
+
+error: `User` has no field called `agee`
+  --> errors/names.zolt:11:35
+   |
+11 |     let usr = User { name: "Sam", agee: 3 }
+   |                                   ^^^^
+   help: did you mean `age`?
+
+error: `total` can't be changed
+  --> errors/names.zolt:13:5
+   |
+13 |     total = 2
+   |     ^^^^^
+   help: declare it with `let total` to allow changes
+
+error: there is nothing called `prnt` here
+  --> errors/names.zolt:14:5
+   |
+14 |     prnt("x")
+   |     ^^^^
+   help: did you mean `print`?
+
+error: there is nothing called `totl` here
+  --> errors/names.zolt:15:11
+   |
+15 |     print(totl)
+   |           ^^^^
+   help: did you mean `total`?
+
+error: `User` also needs `age`
+  --> errors/names.zolt:16:13
+   |
+16 |     let u = User { name: "Sam" }
+   |             ^^^^
+
+error: there is nothing called `null` here
+  --> errors/names.zolt:17:13
+   |
+17 |     let x = null
+   |             ^^^^
+   help: use `none` for a missing value
+
+error: there is nothing called `json` here
+  --> errors/names.zolt:18:5
+   |
+18 |     json.parse("1")
+   |     ^^^^
+   help: add `import json` at the top of the file
+
+error: `greet` takes 1 argument, but 2 were given
+  --> errors/names.zolt:19:5
+   |
+19 |     greet(1, 2)
+   |     ^^^^^^^^^^^
+
+error: expected `User`, found `string`
+  --> errors/names.zolt:20:11
+   |
+20 |     greet("Sam")
+   |           ^^^^^
+
+error: `[int]` has no field called `length`
+  --> errors/names.zolt:21:12
+   |
+21 |     [1, 2].length
+   |            ^^^^^^
+   help: use `.len()`
+
+error: `[int]` has no method called `forEach`
+  --> errors/names.zolt:22:12
+   |
+22 |     [1, 2].forEach((x) => print(x))
+   |            ^^^^^^^
+   help: use a loop: `for item in items { ... }`
+
+error: there is no type called `number`
+  --> errors/names.zolt:23:12
+   |
+23 |     let n: number = 3
+   |            ^^^^^^
+   help: did you mean `int` or `float`?
+
+error: a string can't be indexed
+  --> errors/names.zolt:24:5
+   |
+24 |     "abc"[0]
+   |     ^^^^^^^^
+   help: characters have different sizes; use `text.chars()[i]`, `text[a..b]` or `text.byte(i)`
+
+found 14 mistakes
+exit 1

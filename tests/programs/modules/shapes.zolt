@@ -1,0 +1,41 @@
+// Imported by imports.zolt.
+import "./numbers.zolt"
+
+const unit = numbers.one()
+const names = ["box", "kind"]
+
+struct Box {
+    width: int
+    height: int
+
+    fn area(self) -> int {
+        return self.width * self.height
+    }
+}
+
+enum Kind {
+    round(float)
+    flat
+}
+
+fn square(size: int) -> Box {
+    return Box { width: size, height: size }
+}
+
+fn largest(boxes: [Box]) -> Box? {
+    const sorted = boxes.copy()
+    sorted.sort_on((box) => -box.area())
+    return sorted.first()
+}
+
+struct Bag<T> {
+    items: [T] = []
+
+    fn mapped<U>(self, change: fn(T) -> U) -> Bag<U> {
+        return Bag { items: self.items.map(change) }
+    }
+}
+
+fn empty<T>() -> [T] {
+    return []
+}

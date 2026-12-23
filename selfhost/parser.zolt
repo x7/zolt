@@ -1,0 +1,847 @@
+// Turns tokens into a syntax tree.
+
+import "./ast.zolt"
+import "./lexer.zolt"
+
+fn parse(source: lexer.Source) -> ast.Module {
+    return Parser { source, tokens: lexer.lex(source) }.module()
+}
+
+struct Operator {
+    name: string
+    strength: int
+    width: int
+}
+
+struct Parser {
+    source: lexer.Source
+    tokens: [lexer.Token]
+    position: int = 0
+    // Off in places like `if x \{`, where a brace has to start the body.
+    allow_struct: bool = true
+    // Off in match guards, where `=>` belongs to the arm.
+    allow_arrow: bool = true
+
+    // ----- Tokens -----
+
+    fn token(self) -> lexer.Token {
+        return self.tokens[self.position]
+    }
+
+    fn ahead(self, count: int) -> lexer.Token {
+        return self.tokens[min(self.position + count, self.tokens.len() - 1)]
+    }
+
+    fn advance(self) -> lexer.Token {
+        const token = self.token()
+        if self.position + 1 < self.tokens.len() {
+            self.position += 1
+        }
+        return token
+    }
+
+    fn at(self, symbol: string) -> bool {
+        return self.at_ahead(0, symbol)
+    }
+
+    fn at_ahead(self, count: int, symbol: string) -> bool {
+        const token = self.ahead(count)
+        return token.kind == lexer.Kind.symbol && token.text == symbol
+    }
+
+    fn eat(self, symbol: string) -> bool {
+        const found = self.at(symbol)
+        if found {
+            self.advance()
+        }
+        return found
+    }
+
+    fn at_keyword(self, word: string) -> bool {
+        const token = self.token()
+        return token.kind == lexer.Kind.keyword && token.text == word
+    }
+
+    fn eat_keyword(self, word: string) -> bool {
+        const found = self.at_keyword(word)
+        if found {
+            self.advance()
+        }
+        return found
+    }
+
+    fn unexpected(self, wanted: string) -> never {
+        const token = self.token()
+        const found = if token.kind == lexer.Kind.end { "the end of the file" } else { "`{token.text}`" }
+        self.source.fail(token.start, "expected {wanted}, found {found}")
+    }
+
+    fn expect(self, symbol: string) {
+        if !self.eat(symbol) {
+            self.unexpected("`{symbol}`")
+        }
+    }
+
+    fn name(self, wanted: string) -> string {
+        if self.token().kind != lexer.Kind.name {
+            self.unexpected(wanted)
+        }
+        return self.advance().text
+    }
+
+    fn items<T>(self, close: string, item: fn() -> T) -> [T] {
+        let items: [T] = []
+        while !self.at(close) {
+            items.push(item())
+            if !self.eat(",") {
+                break
+            }
+        }
+        self.expect(close)
+        return items
+    }
+
+    fn inside_brackets<T>(self, parse: fn() -> T) -> T {
+        const saved_struct = self.allow_struct
+        const saved_arrow = self.allow_arrow
+        self.allow_struct = true
+        self.allow_arrow = true
+        const result = parse()
+        self.allow_struct = saved_struct
+        self.allow_arrow = saved_arrow
+        return result
+    }
+
+    fn header(self) -> ast.Expr {
+        const saved = self.allow_struct
+        self.allow_struct = false
+        const result = self.expr()
+        self.allow_struct = saved
+        return result
+    }
+
+    // ----- Declarations -----
+
+    fn module(self) -> ast.Module {
+        const module = ast.Module {}
+        while self.token().kind != lexer.Kind.end {
+            const token = self.token()
+            if token.text == "test" && self.ahead(1).kind == lexer.Kind.text {
+                self.advance()
+                self.advance()
+                self.block()
+            } else if token.kind != lexer.Kind.keyword {
+                self.unexpected("a declaration")
+            } else {
+                match token.text {
+                    "import" => module.imports.push(self.import_line())
+                    "fn" | "extern" => module.functions.push(self.function())
+                    "struct" => module.types.push(self.structure())
+                    "enum" => module.types.push(self.enumeration())
+                    "let" | "const" => module.globals.push(self.global())
+                    _ => self.unexpected("a declaration")
+                }
+            }
+            self.eat(";")
+        }
+        return module
+    }
+
+    fn global(self) -> ast.Global {
+        const at = self.token().start
+        const mutable = self.advance().text == "let"
+        const name = self.name("a variable name")
+        const type = self.annotation()
+        self.expect("=")
+        return ast.Global { name, mutable, type, value: self.expr(), at }
+    }
+
+    fn plain_text(self) -> string {
+        const token = self.advance()
+        if token.kind == lexer.Kind.text && token.parts.len() == 1 {
+            if let lexer_part = token.parts.first() {
+                match lexer_part {
+                    plain(text) => return text
+                    code(_) => {}
+                }
+            }
+        }
+        self.source.fail(token.start, "expected a plain string")
+    }
+
+    fn import_line(self) -> ast.Import {
+        self.advance()
+        const at = self.token().start
+        let path = ""
+        let alias = ""
+        if self.token().kind == lexer.Kind.name {
+            path = self.name("a module")
+            alias = path
+        } else {
+            path = self.plain_text()
+            const pieces = path.split("/")
+            alias = pieces[pieces.len() - 1].replace(".zolt", "").replace("-", "_")
+        }
+        if self.eat_keyword("as") {
+            alias = self.name("a name")
+        }
+        return ast.Import { path, alias, at }
+    }
+
+    fn type_params(self) -> [string] {
+        if self.eat("<") {
+            return self.items(">", () => self.name("a type parameter"))
+        }
+        return []
+    }
+
+    fn function(self) -> ast.Function {
+        const is_extern = self.eat_keyword("extern")
+        if !self.eat_keyword("fn") {
+            self.unexpected("`fn`")
+        }
+        const at = self.token().start
+        const name = self.name("a function name")
+        const type_params = self.type_params()
+        self.expect("(")
+        const params = self.items(")", () => ast.Param { name: self.name("a parameter"), type: self.annotation() })
+        const has_self = params.len() > 0 && params[0].name == "self" && params[0].type == none
+        let result: ast.TypeExpr? = none
+        if self.eat("->") {
+            result = self.type()
+        }
+        const body: [ast.Stmt] = if is_extern { [] } else { self.block() }
+        return ast.Function { name, type_params, has_self, params, result, body, is_extern, at }
+    }
+
+    fn structure(self) -> ast.TypeDecl {
+        self.advance()
+        const at = self.token().start
+        const name = self.name("a struct name")
+        const decl = ast.TypeDecl { name, is_enum: false, type_params: self.type_params(), at }
+        self.expect("\{")
+        while !self.eat("\}") {
+            if self.at_keyword("fn") {
+                decl.methods.push(self.function())
+                continue
+            }
+            const field_name = self.name("a field, a method or `\}`")
+            self.expect(":")
+            const type = self.type()
+            let default: ast.Expr? = none
+            if self.eat("=") {
+                default = self.expr()
+            }
+            decl.fields.push(ast.Field { name: field_name, type, default })
+            self.eat(",")
+        }
+        return decl
+    }
+
+    fn enumeration(self) -> ast.TypeDecl {
+        self.advance()
+        const at = self.token().start
+        const name = self.name("an enum name")
+        const decl = ast.TypeDecl { name, is_enum: true, type_params: self.type_params(), at }
+        self.expect("\{")
+        while !self.eat("\}") {
+            if self.at_keyword("fn") {
+                decl.methods.push(self.function())
+                continue
+            }
+            const variant_name = self.name("a variant, a method or `\}`")
+            const fields: [ast.TypeExpr] = if self.eat("(") { self.items(")", () => self.type()) } else { [] }
+            decl.variants.push(ast.Variant { name: variant_name, fields })
+            self.eat(",")
+        }
+        return decl
+    }
+
+    // ----- Types -----
+
+    fn annotation(self) -> ast.TypeExpr? {
+        if self.eat(":") {
+            return self.type()
+        }
+        return none
+    }
+
+    fn type(self) -> ast.TypeExpr {
+        const at = self.token().start
+        let kind = ast.TypeKind.named("", "void", [])
+        if self.eat("[") {
+            kind = ast.TypeKind.array(self.type())
+            self.expect("]")
+        } else if self.eat("\{") {
+            const key = self.type()
+            self.expect(":")
+            kind = ast.TypeKind.map(key, self.type())
+            self.expect("\}")
+        } else if self.eat_keyword("fn") {
+            self.expect("(")
+            const params = self.items(")", () => self.type())
+            let result = ast.TypeExpr { kind, at }
+            if self.eat("->") {
+                result = self.type()
+            }
+            return ast.TypeExpr { kind: ast.TypeKind.function(params, result), at }
+        } else if self.eat("(") {
+            kind = self.type().kind
+            self.expect(")")
+        } else {
+            let name = self.name("a type")
+            let module = ""
+            if self.eat(".") {
+                module = name
+                name = self.name("a type name")
+            }
+            const arguments: [ast.TypeExpr] = if self.eat("<") { self.items(">", () => self.type()) } else { [] }
+            kind = ast.TypeKind.named(module, name, arguments)
+        }
+        while true {
+            if self.eat("?") {
+                kind = ast.TypeKind.optional(ast.TypeExpr { kind, at })
+            } else if self.eat("!") {
+                kind = ast.TypeKind.result(ast.TypeExpr { kind, at })
+            } else {
+                return ast.TypeExpr { kind, at }
+            }
+        }
+    }
+
+    // ----- Statements -----
+
+    fn block(self) -> [ast.Stmt] {
+        const open = self.token().start
+        self.expect("\{")
+        return self.inside_brackets(() => {
+            let statements: [ast.Stmt] = []
+            while true {
+                while self.eat(";") {
+                }
+                if self.eat("\}") {
+                    return statements
+                }
+                if self.token().kind == lexer.Kind.end {
+                    self.source.fail(open, "this brace is never closed")
+                }
+                statements.push(self.statement())
+                if !self.at("\}") && !self.at(";") && !self.token().starts_line {
+                    self.unexpected("the end of the line")
+                }
+            }
+            return statements
+        })
+    }
+
+    fn statement(self) -> ast.Stmt {
+        const token = self.token()
+        const at = token.start
+        let kind = ast.StmtKind.leave
+        if token.kind == lexer.Kind.keyword {
+            match token.text {
+                "let" | "const" => {
+                    self.advance()
+                    const name = self.name("a variable name")
+                    const type = self.annotation()
+                    self.expect("=")
+                    kind = ast.StmtKind.declare(name, token.text == "let", type, self.expr())
+                    return ast.Stmt { kind, at }
+                }
+                "while" => {
+                    self.advance()
+                    const condition = self.condition()
+                    return ast.Stmt { kind: ast.StmtKind.repeat(condition, self.block()), at }
+                }
+                "for" => {
+                    self.advance()
+                    let second = self.name("a variable name")
+                    let first: string? = none
+                    if self.eat(",") {
+                        first = second
+                        second = self.name("a variable name")
+                    }
+                    if !self.eat_keyword("in") {
+                        self.unexpected("`in`")
+                    }
+                    const iterable = self.header()
+                    kind = ast.StmtKind.each(first, second, iterable, self.block())
+                    return ast.Stmt { kind, at }
+                }
+                "return" => {
+                    self.advance()
+                    const next = self.token()
+                    const ends = next.starts_line || self.at("\}") || self.at(";") || self.at(",")
+                    let value: ast.Expr? = none
+                    if !ends {
+                        value = self.expr()
+                    }
+                    return ast.Stmt { kind: ast.StmtKind.give(value), at }
+                }
+                "break" => {
+                    self.advance()
+                    return ast.Stmt { kind: ast.StmtKind.leave, at }
+                }
+                "continue" => {
+                    self.advance()
+                    return ast.Stmt { kind: ast.StmtKind.skip, at }
+                }
+                "spawn" => {
+                    self.advance()
+                    let task = ast.Expr { kind: ast.ExprKind.nothing, at }
+                    if self.at("\{") {
+                        task.kind = ast.ExprKind.block(self.block())
+                    } else {
+                        task = self.expr()
+                    }
+                    return ast.Stmt { kind: ast.StmtKind.start(task), at }
+                }
+                "if" => return ast.Stmt { kind: ast.StmtKind.plain(self.if_expr()), at }
+                "match" => return ast.Stmt { kind: ast.StmtKind.plain(self.match_expr()), at }
+                _ => {}
+            }
+        }
+        if self.at("\{") && !self.looks_like_map() {
+            const block = ast.Expr { kind: ast.ExprKind.block(self.block()), at }
+            return ast.Stmt { kind: ast.StmtKind.plain(block), at }
+        }
+        return self.finish_statement(self.expr())
+    }
+
+    fn looks_like_map(self) -> bool {
+        const kind = self.ahead(1).kind
+        const is_literal = kind == lexer.Kind.text || kind == lexer.Kind.whole
+        return (is_literal && self.at_ahead(2, ":")) || (self.at_ahead(1, "\}") && self.at_ahead(2, "."))
+    }
+
+    fn finish_statement(self, target: ast.Expr) -> ast.Stmt {
+        const at = target.at
+        const token = self.token()
+        if token.kind == lexer.Kind.symbol && ["=", "+=", "-=", "*=", "/=", "%="].contains(token.text) {
+            self.advance()
+            const operator = token.text[0..token.text.len() - 1]
+            return ast.Stmt { kind: ast.StmtKind.assign(target, operator, self.expr()), at }
+        }
+        return ast.Stmt { kind: ast.StmtKind.plain(target), at }
+    }
+
+    fn condition(self) -> ast.Condition {
+        if self.eat_keyword("let") {
+            const name = self.name("a variable name")
+            self.expect("=")
+            return ast.Condition.unwrap(name, self.header())
+        }
+        return ast.Condition.test(self.header())
+    }
+
+    // ----- Expressions -----
+
+    fn expr(self) -> ast.Expr {
+        if self.allow_arrow && self.at_closure() {
+            return self.closure()
+        }
+        const start = self.binary(0)
+        if self.at("..") || self.at("..=") {
+            const inclusive = self.advance().text == "..="
+            const end = self.binary(0)
+            return ast.Expr { kind: ast.ExprKind.range(start, end, inclusive), at: start.at }
+        }
+        return start
+    }
+
+    fn at_closure(self) -> bool {
+        if self.token().kind == lexer.Kind.name {
+            return self.at_ahead(1, "=>")
+        }
+        if !self.at("(") {
+            return false
+        }
+        let depth = 0
+        let index = 0
+        while self.position + index < self.tokens.len() {
+            const token = self.ahead(index)
+            index += 1
+            if token.kind != lexer.Kind.symbol {
+                continue
+            }
+            match token.text {
+                "(" | "[" | "\{" => depth += 1
+                ")" | "]" | "\}" => {
+                    depth -= 1
+                    if depth == 0 {
+                        return self.at_ahead(index, "=>")
+                    }
+                }
+                _ => {}
+            }
+        }
+        return false
+    }
+
+    fn closure(self) -> ast.Expr {
+        const at = self.token().start
+        let params: [ast.Param] = []
+        if self.eat("(") {
+            params = self.items(")", () => ast.Param { name: self.name("a parameter"), type: self.annotation() })
+        } else {
+            params.push(ast.Param { name: self.name("a parameter") })
+        }
+        self.expect("=>")
+        if self.at("\{") && !self.looks_like_map() {
+            return ast.Expr { kind: ast.ExprKind.closure(params, self.block(), false), at }
+        }
+        const body = self.finish_statement(self.expr())
+        const is_expr = match body.kind {
+            plain(_) => true
+            _ => false
+        }
+        return ast.Expr { kind: ast.ExprKind.closure(params, [body], is_expr), at }
+    }
+
+    fn operator(self) -> Operator? {
+        const token = self.token()
+        if token.kind != lexer.Kind.symbol {
+            return none
+        }
+        // `>>` arrives as two tokens so that nested type arguments work.
+        if token.text == ">" && self.at_ahead(1, ">") && self.ahead(1).start == token.end {
+            return Operator { name: ">>", strength: 8, width: 2 }
+        }
+        const strength = match token.text {
+            "??" => 1
+            "||" => 2
+            "&&" => 3
+            "==" | "!=" | "<" | "<=" | ">" | ">=" => 4
+            "|" => 5
+            "^" => 6
+            "&" => 7
+            "<<" => 8
+            "+" => 9
+            "-" => if token.starts_line { 0 } else { 9 }
+            "*" | "/" | "%" => 10
+            _ => 0
+        }
+        if strength == 0 {
+            return none
+        }
+        return Operator { name: token.text, strength, width: 1 }
+    }
+
+    fn binary(self, minimum: int) -> ast.Expr {
+        let left = self.unary()
+        while let operator = self.operator() {
+            if operator.strength < minimum {
+                break
+            }
+            self.position += operator.width
+            const right = self.binary(operator.strength + 1)
+            left = ast.Expr { kind: ast.ExprKind.binary(operator.name, left, right), at: left.at }
+        }
+        return left
+    }
+
+    fn unary(self) -> ast.Expr {
+        const at = self.token().start
+        if self.eat_keyword("try") {
+            return ast.Expr { kind: ast.ExprKind.attempt(self.unary()), at }
+        }
+        for operator in ["-", "!", "~"] {
+            if self.eat(operator) {
+                if operator == "-" && self.token().is_smallest {
+                    return ast.Expr { kind: ast.ExprKind.whole(self.advance().whole), at }
+                }
+                const operand = self.unary()
+                const kind = match operand.kind {
+                    whole(value) if operator == "-" => ast.ExprKind.whole(-value)
+                    decimal(value) if operator == "-" => ast.ExprKind.decimal(-value)
+                    _ => ast.ExprKind.unary(operator, operand)
+                }
+                return ast.Expr { kind, at }
+            }
+        }
+        return self.postfix()
+    }
+
+    fn postfix(self) -> ast.Expr {
+        let expr = self.primary()
+        const at = expr.at
+        while true {
+            const same_line = !self.token().starts_line
+            if self.eat(".") {
+                const name_at = self.token().start
+                const name = self.name("a field or method name")
+                const arguments = self.type_arguments()
+                const first = name.byte(0)
+                const module = match expr.kind {
+                    name(module, _) => module
+                    _ => ""
+                }
+                if module != "" && first >= 65 && first <= 90 && self.at_struct_body() {
+                    const kind = ast.TypeKind.named(module, name, arguments)
+                    expr = self.struct_literal(ast.TypeExpr { kind, at })
+                } else {
+                    expr = ast.Expr { kind: ast.ExprKind.member(expr, name, arguments), at: name_at }
+                }
+            } else if same_line && self.eat("(") {
+                const arguments = self.inside_brackets(() => self.items(")", () => self.expr()))
+                expr = ast.Expr { kind: ast.ExprKind.call(expr, arguments), at }
+            } else if same_line && self.eat("[") {
+                const index = self.inside_brackets(() => self.expr())
+                self.expect("]")
+                expr = ast.Expr { kind: ast.ExprKind.index(expr, index), at }
+            } else {
+                return expr
+            }
+        }
+    }
+
+    fn at_struct_body(self) -> bool {
+        if !self.allow_struct || !self.at("\{") {
+            return false
+        }
+        if self.at_ahead(1, "\}") {
+            return true
+        }
+        const follows = self.at_ahead(2, ":") || self.at_ahead(2, ",") || self.at_ahead(2, "\}")
+        return self.ahead(1).kind == lexer.Kind.name && follows
+    }
+
+    fn struct_literal(self, type: ast.TypeExpr) -> ast.Expr {
+        self.expect("\{")
+        const fields = self.inside_brackets(() => self.items("\}", () => {
+            const at = self.token().start
+            const name = self.name("a field name")
+            let value = ast.Expr { kind: ast.ExprKind.name(name, []), at }
+            if self.eat(":") {
+                value = self.expr()
+            }
+            return ast.FieldValue { name, value, at }
+        }))
+        return ast.Expr { kind: ast.ExprKind.make(type, fields), at: type.at }
+    }
+
+    // Whether the tokens after a name are type arguments, not a comparison.
+    fn at_type_arguments(self) -> bool {
+        if !self.at("<") {
+            return false
+        }
+        let depth = 0
+        let index = 0
+        while true {
+            const token = self.ahead(index)
+            index += 1
+            if token.kind == lexer.Kind.symbol {
+                match token.text {
+                    "<" => depth += 1
+                    ">" => {
+                        depth -= 1
+                        if depth == 0 {
+                            break
+                        }
+                    }
+                    "," | "[" | "]" | "\{" | "\}" | ":" | "?" | "!" | "." | "(" | ")" | "->" => {}
+                    _ => return false
+                }
+            } else if token.kind != lexer.Kind.name && token.text != "fn" {
+                return false
+            }
+        }
+        const saved = self.position
+        self.position += index
+        const found = self.at("(") || self.at(".") || self.at_struct_body()
+        self.position = saved
+        return found
+    }
+
+    fn type_arguments(self) -> [ast.TypeExpr] {
+        if !self.at_type_arguments() {
+            return []
+        }
+        self.advance()
+        return self.items(">", () => self.type())
+    }
+
+    fn check_size(self, number: lexer.Token) {
+        if number.is_smallest {
+            self.source.fail(number.start, "this number is too big for an int")
+        }
+    }
+
+    fn primary(self) -> ast.Expr {
+        const token = self.token()
+        const at = token.start
+        const make = (kind: ast.ExprKind) => ast.Expr { kind, at }
+        match token.kind {
+            whole => {
+                self.check_size(token)
+                self.advance()
+                return make(ast.ExprKind.whole(token.whole))
+            }
+            decimal => {
+                self.advance()
+                return make(ast.ExprKind.decimal(token.decimal))
+            }
+            text => {
+                self.advance()
+                return make(ast.ExprKind.text(token.parts.map((part) => self.text_part(part))))
+            }
+            name => {
+                self.advance()
+                const arguments = self.type_arguments()
+                if self.at_struct_body() {
+                    const kind = ast.TypeKind.named("", token.text, arguments)
+                    return self.struct_literal(ast.TypeExpr { kind, at })
+                }
+                return make(ast.ExprKind.name(token.text, arguments))
+            }
+            keyword => {
+                match token.text {
+                    "if" => return self.if_expr()
+                    "match" => return self.match_expr()
+                    "true" | "false" => {
+                        self.advance()
+                        return make(ast.ExprKind.truth(token.text == "true"))
+                    }
+                    "none" => {
+                        self.advance()
+                        return make(ast.ExprKind.nothing)
+                    }
+                    _ => {}
+                }
+            }
+            symbol => {
+                if self.eat("(") {
+                    const inner = self.inside_brackets(() => self.expr())
+                    self.expect(")")
+                    return make(inner.kind)
+                }
+                if self.eat("[") {
+                    return make(ast.ExprKind.list(self.inside_brackets(() => self.items("]", () => self.expr()))))
+                }
+                if self.eat("\{") {
+                    const entries = self.inside_brackets(() => self.items("\}", () => {
+                        const key = self.expr()
+                        self.expect(":")
+                        return ast.Entry { key, value: self.expr() }
+                    }))
+                    return make(ast.ExprKind.table(entries))
+                }
+            }
+            end => {}
+        }
+        self.unexpected("a value")
+    }
+
+    fn text_part(self, part: lexer.Part) -> ast.TextPart {
+        return match part {
+            plain(text) => ast.TextPart.plain(text)
+            code(tokens) => {
+                const inner = Parser { source: self.source, tokens }
+                const expr = inner.expr()
+                if inner.token().kind != lexer.Kind.end {
+                    inner.unexpected("`\}`")
+                }
+                ast.TextPart.code(expr)
+            }
+        }
+    }
+
+    fn if_expr(self) -> ast.Expr {
+        const at = self.advance().start
+        const condition = self.condition()
+        const then_body = self.block()
+        let else_body: [ast.Stmt]? = none
+        if self.eat_keyword("else") {
+            if self.at_keyword("if") {
+                const nested = self.if_expr()
+                else_body = [ast.Stmt { kind: ast.StmtKind.plain(nested), at: nested.at }]
+            } else {
+                else_body = self.block()
+            }
+        }
+        return ast.Expr { kind: ast.ExprKind.branch(condition, then_body, else_body), at }
+    }
+
+    fn match_expr(self) -> ast.Expr {
+        const at = self.advance().start
+        const subject = self.header()
+        self.expect("\{")
+        const arms = self.inside_brackets(() => {
+            let arms: [ast.Arm] = []
+            while !self.eat("\}") {
+                arms.push(self.arm())
+                self.eat(",")
+            }
+            return arms
+        })
+        return ast.Expr { kind: ast.ExprKind.choose(subject, arms), at }
+    }
+
+    fn arm(self) -> ast.Arm {
+        const at = self.token().start
+        const pattern = self.pattern()
+        let guard: ast.Expr? = none
+        if self.eat_keyword("if") {
+            self.allow_arrow = false
+            guard = self.expr()
+            self.allow_arrow = true
+        }
+        self.expect("=>")
+        const is_block = self.at("\{") && !self.looks_like_map()
+        const body = if is_block { self.block() } else { [self.statement()] }
+        return ast.Arm { pattern, guard, body, at }
+    }
+
+    fn pattern(self) -> ast.Pattern {
+        const first = self.single_pattern()
+        if !self.at("|") {
+            return first
+        }
+        let options = [first]
+        while self.eat("|") {
+            options.push(self.single_pattern())
+        }
+        return ast.Pattern.either(options)
+    }
+
+    fn single_pattern(self) -> ast.Pattern {
+        const token = self.token()
+        if self.eat("-") {
+            return ast.Pattern.whole(-self.advance().whole)
+        }
+        match token.kind {
+            whole => {
+                self.check_size(token)
+                self.advance()
+                return ast.Pattern.whole(token.whole)
+            }
+            text => return ast.Pattern.text(self.plain_text())
+            keyword => {
+                self.advance()
+                match token.text {
+                    "true" => return ast.Pattern.truth(true)
+                    "false" => return ast.Pattern.truth(false)
+                    "none" => return ast.Pattern.nothing
+                    _ => {}
+                }
+            }
+            name => {
+                let name = self.name("a pattern")
+                if name == "_" {
+                    return ast.Pattern.any
+                }
+                let qualified = false
+                while self.eat(".") {
+                    qualified = true
+                    name = self.name("a variant name")
+                }
+                if self.eat("(") {
+                    return ast.Pattern.variant(name, self.items(")", () => self.pattern()))
+                }
+                return if qualified { ast.Pattern.variant(name, []) } else { ast.Pattern.bind(name) }
+            }
+            _ => {}
+        }
+        self.source.fail(token.start, "expected a pattern")
+    }
+}

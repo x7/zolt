@@ -1,0 +1,7 @@
+error: this generic function needs endlessly many versions of itself
+ --> errors/endless.zolt:5:4
+  |
+5 | fn wrap<T>(value: T, depth: int) -> int {
+  |    ^^^^
+
+exit 1

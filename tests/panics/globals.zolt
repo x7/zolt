@@ -1,0 +1,10 @@
+const first = second_len()
+const second = ["a"]
+
+fn second_len() -> int {
+    return second.len()
+}
+
+fn main() {
+    print(first)
+}

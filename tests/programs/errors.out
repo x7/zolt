@@ -1,0 +1,13 @@
+ok(3) err("\"x\" is not a number") err("negative")
+4 -1
+3 none none
+got 9
+five 5
+else
+good
+err("bad")
+err("could not read /definitely/missing: no such file or directory")
+2
+false true false false
+error: bad
+exit 1

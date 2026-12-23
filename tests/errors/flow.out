@@ -1,0 +1,55 @@
+error: this match doesn't handle `some(empty)`
+ --> errors/flow.zolt:8:12
+  |
+8 |     return match shape {
+  |            ^^^^^
+  help: add an arm like `_ => ...` for everything else
+
+error: this match doesn't handle every value
+  --> errors/flow.zolt:16:5
+   |
+16 |     match n {
+   |     ^^^^^
+   help: add an arm like `_ => ...` for everything else
+
+error: `break` only works inside a loop
+  --> errors/flow.zolt:20:5
+   |
+20 |     break
+   |     ^^^^^
+
+error: `>` doesn't work on `bool` and `bool`
+  --> errors/flow.zolt:27:12
+   |
+27 |         if item > (best ?? item) {
+   |            ^^^^^^^^^^^^^^^^^^^^^
+   help: this happens when `biggest` is used with bool
+
+error: this function has to return `int`
+  --> errors/flow.zolt:38:1
+   |
+38 | }
+   | ^ but it can get here without returning anything
+
+error: it isn't clear what type `x` has
+  --> errors/flow.zolt:42:14
+   |
+42 |     let f = (x) => x
+   |              ^
+   help: add a type, like `(x: int) => ...`
+
+error: can't loop over a value of type `int`
+  --> errors/flow.zolt:43:14
+   |
+43 |     for i in 10 {
+   |              ^^
+   help: use a range, like `for i in 0..n`
+
+error: this is `string`, but the other branches are `int`
+  --> errors/flow.zolt:45:32
+   |
+45 |     let x = if true { 1 } else { "a" }
+   |                                ^^^^^^^
+
+found 8 mistakes
+exit 1

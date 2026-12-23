@@ -1,0 +1,315 @@
+// Turns source text into tokens.
+
+import os
+
+enum Kind {
+    whole
+    decimal
+    text
+    name
+    keyword
+    symbol
+    end
+}
+
+enum Part {
+    plain(string)
+    // The tokens of an interpolated expression.
+    code([Token])
+}
+
+struct Token {
+    kind: Kind
+    text: string
+    whole: int = 0
+    decimal: float = 0
+    is_smallest: bool = false
+    parts: [Part] = []
+    start: int
+    end: int
+    starts_line: bool
+}
+
+struct Source {
+    path: string
+    text: string
+
+    fn locate(self, position: int) -> string {
+        let line = 1
+        let start = 0
+        for i in 0..min(position, self.text.len()) {
+            if self.text.byte(i) == 10 {
+                line += 1
+                start = i + 1
+            }
+        }
+        const column = self.text[start..position].chars().len() + 1
+        return "{self.path}:{line}:{column}"
+    }
+
+    fn fail(self, position: int, message: string) -> never {
+        eprint("error: {message}\n  at {self.locate(position)}")
+        os.exit(1)
+    }
+}
+
+const keywords = [
+    "fn", "struct", "enum", "import", "as", "let", "const", "if", "else", "while", "for", "in",
+    "match", "return", "break", "continue", "true", "false", "none", "try", "spawn", "extern",
+]
+
+// Longer symbols come first so that `=>` is not read as `=` then `>`.
+const symbols = [
+    "..=", "->", "=>", "==", "!=", "<=", ">=", "&&", "||", "??", "+=", "-=", "*=", "/=", "%=",
+    "..", "<<", "+", "-", "*", "/", "%", "=", "<", ">", "!", "?", "&", "|", "^", "~", ".", ",",
+    ":", ";", "(", ")", "[", "]", "\{", "\}",
+]
+
+fn is_digit(byte: int) -> bool {
+    return byte >= 48 && byte <= 57
+}
+
+fn is_word(byte: int) -> bool {
+    return is_digit(byte) || byte == 95 || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+}
+
+fn lex(source: Source) -> [Token] {
+    return Lexer { source, end: source.text.len() }.run()
+}
+
+struct Lexer {
+    source: Source
+    position: int = 0
+    end: int
+
+    fn peek(self, ahead: int) -> int {
+        const index = self.position + ahead
+        return if index < self.end { self.source.text.byte(index) } else { 0 }
+    }
+
+    fn run(self) -> [Token] {
+        let tokens: [Token] = []
+        let starts_line = true
+        while true {
+            while self.position < self.end && (self.peek(0) == 32 || (self.peek(0) >= 9 && self.peek(0) <= 13)) {
+                if self.peek(0) == 10 {
+                    starts_line = true
+                }
+                self.position += 1
+            }
+            if self.position >= self.end {
+                const at = self.position
+                tokens.push(Token { kind: Kind.end, text: "", start: at, end: at, starts_line: true })
+                return tokens
+            }
+            if self.peek(0) == 47 && self.peek(1) == 47 {
+                while self.position < self.end && self.peek(0) != 10 {
+                    self.position += 1
+                }
+                continue
+            }
+            const token = self.next()
+            token.starts_line = starts_line
+            tokens.push(token)
+            starts_line = false
+        }
+    }
+
+    fn token(self, kind: Kind, start: int) -> Token {
+        const text = self.source.text[start..self.position]
+        return Token { kind, text, start, end: self.position, starts_line: false }
+    }
+
+    fn next(self) -> Token {
+        const start = self.position
+        const first = self.peek(0)
+        if is_digit(first) {
+            return self.number()
+        }
+        if first == 34 {
+            const parts = self.string()
+            const token = self.token(Kind.text, start)
+            token.parts = parts
+            return token
+        }
+        if is_word(first) {
+            while is_word(self.peek(0)) {
+                self.position += 1
+            }
+            const token = self.token(Kind.name, start)
+            if keywords.contains(token.text) {
+                token.kind = Kind.keyword
+            }
+            return token
+        }
+        for symbol in symbols {
+            if symbol.byte(0) != first {
+                continue
+            }
+            const end = start + symbol.len()
+            if end <= self.end && self.source.text[start..end] == symbol {
+                self.position = end
+                return self.token(Kind.symbol, start)
+            }
+        }
+        self.source.fail(start, "unexpected character")
+    }
+
+    fn digits(self) {
+        while is_digit(self.peek(0)) || self.peek(0) == 95 {
+            self.position += 1
+        }
+    }
+
+    fn number(self) -> Token {
+        const start = self.position
+        const prefix = self.peek(1)
+        if self.peek(0) == 48 && (prefix == 120 || prefix == 98) {
+            const base = if prefix == 120 { 16 } else { 2 }
+            self.position += 2
+            let value = 0
+            while is_word(self.peek(0)) {
+                const byte = self.peek(0)
+                self.position += 1
+                if byte == 95 {
+                    continue
+                }
+                const digit = if is_digit(byte) { byte - 48 } else { (byte | 32) - 87 }
+                if digit < 0 || digit >= base {
+                    self.source.fail(start, "invalid number")
+                }
+                value = value * base + digit
+            }
+            const token = self.token(Kind.whole, start)
+            token.whole = value
+            return token
+        }
+
+        let is_decimal = false
+        self.digits()
+        if self.peek(0) == 46 && is_digit(self.peek(1)) {
+            is_decimal = true
+            self.position += 1
+            self.digits()
+        }
+        if self.peek(0) == 101 || self.peek(0) == 69 {
+            const sign = if self.peek(1) == 43 || self.peek(1) == 45 { 1 } else { 0 }
+            if is_digit(self.peek(1 + sign)) {
+                is_decimal = true
+                self.position += 1 + sign
+                self.digits()
+            }
+        }
+        const token = self.token(if is_decimal { Kind.decimal } else { Kind.whole }, start)
+        const digits = token.text.replace("_", "")
+        if is_decimal {
+            token.decimal = digits.to_float() ?? 0.0
+        } else if digits == "9223372036854775808" {
+            // Only fits in an int with a minus before it.
+            token.whole = 1 << 63
+            token.is_smallest = true
+        } else if let value = digits.to_int() {
+            token.whole = value
+        } else {
+            self.source.fail(start, "this number is too big for an int")
+        }
+        return token
+    }
+
+    fn string(self) -> [Part] {
+        const start = self.position
+        self.position += 1
+        let parts: [Part] = []
+        let pieces: [string] = []
+        let from = self.position
+        while true {
+            if self.position >= self.end {
+                self.source.fail(start, "this string is never closed")
+            }
+            const byte = self.peek(0)
+            if byte == 34 {
+                pieces.push(self.source.text[from..self.position])
+                self.position += 1
+                const text = pieces.join("")
+                if text != "" || parts.len() == 0 {
+                    parts.push(Part.plain(text))
+                }
+                return parts
+            }
+            if byte == 92 {
+                pieces.push(self.source.text[from..self.position])
+                pieces.push(self.escape())
+                from = self.position
+            } else if byte == 123 {
+                pieces.push(self.source.text[from..self.position])
+                const text = pieces.join("")
+                if text != "" {
+                    parts.push(Part.plain(text))
+                }
+                pieces = []
+                parts.push(Part.code(self.interpolation()))
+                from = self.position
+            } else {
+                self.position += 1
+            }
+        }
+    }
+
+    fn escape(self) -> string {
+        const start = self.position
+        const code = self.peek(1)
+        self.position += 2
+        return match code {
+            110 => "\n"
+            116 => "\t"
+            114 => "\r"
+            48 => "\0"
+            101 => "\e"
+            34 => "\""
+            92 => "\\"
+            123 => "\{"
+            125 => "\}"
+            117 => {
+                let value = 0
+                self.position += 1
+                while self.peek(0) != 125 {
+                    const byte = self.peek(0)
+                    if !is_word(byte) {
+                        self.source.fail(start, "invalid unicode escape")
+                    }
+                    value = value * 16 + if is_digit(byte) { byte - 48 } else { (byte | 32) - 87 }
+                    self.position += 1
+                }
+                self.position += 1
+                from_codes([value])
+            }
+            _ => self.source.fail(start, "unknown escape sequence")
+        }
+    }
+
+    // Lexes the code between `\{` and its matching `\}`.
+    fn interpolation(self) -> [Token] {
+        const open = self.position
+        self.position += 1
+        const start = self.position
+        let depth = 1
+        while depth > 0 {
+            if self.position >= self.end {
+                self.source.fail(open, "this brace is never closed")
+            }
+            const byte = self.peek(0)
+            if byte == 34 {
+                self.string()
+                continue
+            }
+            if byte == 123 {
+                depth += 1
+            } else if byte == 125 {
+                depth -= 1
+            }
+            self.position += 1
+        }
+        const inner = Lexer { source: self.source, position: start, end: self.position - 1 }
+        return inner.run()
+    }
+}

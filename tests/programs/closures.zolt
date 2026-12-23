@@ -1,0 +1,61 @@
+struct Button {
+    label: string
+    on_click: fn(int) -> string
+}
+
+fn counter() -> fn() -> int {
+    let count = 0
+    return () => {
+        count += 1
+        return count
+    }
+}
+
+fn twice(f: fn(int) -> int, x: int) -> int {
+    return f(f(x))
+}
+
+fn double(x: int) -> int {
+    return x * 2
+}
+
+fn compose<A, B, C>(f: fn(A) -> B, g: fn(B) -> C) -> fn(A) -> C {
+    return (x: A) => g(f(x))
+}
+
+fn main() {
+    const a = counter()
+    const b = counter()
+    print(a(), a(), b(), a())
+    print(twice(double, 5), twice(x => x + 1, 5))
+    let total = 0
+    [1, 2, 3].map((x) => {
+        total += x
+        return total
+    })
+    print(total)
+    const fs: [fn() -> int] = []
+    for i in 0..3 {
+        fs.push(() => i * 10)
+    }
+    print(fs.map((f) => f()))
+    const shout = compose((n: int) => "{n}", (s: string) => s + "!")
+    print(shout(7))
+    const button = Button { label: "ok", on_click: (n) => "clicked {n}" }
+    print(button.on_click(3), button.label)
+    let x = 1
+    const outer = () => {
+        const inner = () => {
+            x += 1
+            return x
+        }
+        return inner() + inner()
+    }
+    print(outer(), x)
+    x = 100
+    print(outer(), x)
+    const floats = [1.5, 2.5].map((f) => f * 2)
+    print(floats)
+    const add = (a: float, b: float) => a + b
+    print(add(1, 2.5))
+}

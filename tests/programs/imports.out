@@ -1,0 +1,5 @@
+Box { width: 2, height: 3 } 6 Box { width: 4, height: 4 } ["box", "kind"]
+round 1.5
+[1, 4]
+Box { width: 2, height: 3 }
+Bag { items: ["<1>", "<2>"] } 0 Bag { items: [] }

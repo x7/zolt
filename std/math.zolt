@@ -1,0 +1,75 @@
+extern fn zolt_math_sqrt(x: float) -> float
+extern fn zolt_math_pow(x: float, y: float) -> float
+extern fn zolt_math_exp(x: float) -> float
+extern fn zolt_math_log(x: float) -> float
+extern fn zolt_math_log2(x: float) -> float
+extern fn zolt_math_log10(x: float) -> float
+extern fn zolt_math_sin(x: float) -> float
+extern fn zolt_math_cos(x: float) -> float
+extern fn zolt_math_tan(x: float) -> float
+extern fn zolt_math_asin(x: float) -> float
+extern fn zolt_math_acos(x: float) -> float
+extern fn zolt_math_atan(x: float) -> float
+extern fn zolt_math_atan2(y: float, x: float) -> float
+
+const pi = 3.141592653589793
+const e = 2.718281828459045
+const infinity = 1.0 / 0.0
+const max_int = 9223372036854775807
+const min_int = -9223372036854775808
+
+fn sqrt(x: float) -> float {
+    return zolt_math_sqrt(x)
+}
+
+fn pow(x: float, y: float) -> float {
+    return zolt_math_pow(x, y)
+}
+
+fn exp(x: float) -> float {
+    return zolt_math_exp(x)
+}
+
+fn log(x: float) -> float {
+    return zolt_math_log(x)
+}
+
+fn log2(x: float) -> float {
+    return zolt_math_log2(x)
+}
+
+fn log10(x: float) -> float {
+    return zolt_math_log10(x)
+}
+
+fn sin(x: float) -> float {
+    return zolt_math_sin(x)
+}
+
+fn cos(x: float) -> float {
+    return zolt_math_cos(x)
+}
+
+fn tan(x: float) -> float {
+    return zolt_math_tan(x)
+}
+
+fn asin(x: float) -> float {
+    return zolt_math_asin(x)
+}
+
+fn acos(x: float) -> float {
+    return zolt_math_acos(x)
+}
+
+fn atan(x: float) -> float {
+    return zolt_math_atan(x)
+}
+
+fn atan2(y: float, x: float) -> float {
+    return zolt_math_atan2(y, x)
+}
+
+fn is_nan(x: float) -> bool {
+    return !(x == x)
+}

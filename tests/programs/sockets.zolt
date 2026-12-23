@@ -1,0 +1,75 @@
+import http
+import net
+import time
+
+// Answers every connection with the next of these, and then hangs up.
+fn answer_with(answers: [string]) -> net.Listener! {
+    const listener = try net.listen(0)
+    spawn {
+        for answer in answers {
+            if let connection = listener.accept() {
+                let _ = connection.read()
+                let _ = connection.write(answer)
+                connection.close()
+            }
+        }
+    }
+    return listener
+}
+
+fn main() -> void! {
+    // Closing twice doesn't affect a socket that was opened in between.
+    const first = try net.listen(0)
+    first.close()
+    const second = try net.listen(0)
+    first.close()
+    print(net.connect("127.0.0.1", second.port()).is_ok(), first.port())
+    print(first.accept())
+
+    print(net.listen(70000), net.listen(-1), net.connect("127.0.0.1", 65536))
+    const invented = net.Connection { socket: -1 }
+    print(invented.read(), invented.write("x"))
+    invented.close()
+
+    // Closing wakes up whoever is waiting.
+    const woken = channel<string>()
+    spawn { woken.send(second.accept().problem() ?? "accepted the first one") }
+    print(woken.recv())
+    spawn { woken.send(second.accept().problem() ?? "accepted") }
+    yield_now()
+    second.close()
+    print(woken.recv())
+
+    // Nobody answers here.
+    const silent = try net.listen(0)
+    const start = time.clock()
+    const connection = try net.connect_within("127.0.0.1", silent.port(), 50)
+    print(connection.read())
+    print(http.Client { timeout: 50 }.get("http://127.0.0.1:{silent.port()}"))
+    const took = time.clock() - start
+    print(took >= 90 && took < 5000)
+
+    const answers = [
+        "HTTP/1.1 302 Found\r\nlocation: /next?x\r\n\r\n",
+        "HTTP/1.1 301 Moved\r\nlocation: last\r\n\r\n",
+        "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\nuntil the end",
+        "HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nshort",
+        "HTTP/1.1 304 Not Modified\r\ncontent-length: 10\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n\r\n{"x".repeat(5000)}",
+        "nonsense\r\n\r\n",
+        "",
+    ]
+    const odd = try answer_with(answers)
+    const url = "http://127.0.0.1:{odd.port()}/a/b"
+    print(http.get(url))
+    print(http.get(url))
+    print(http.get(url))
+    print(http.Client { max_size: 1000 }.get(url))
+    print(http.get(url), http.get(url))
+
+    let loops: [string] = []
+    for _ in 0..11 {
+        loops.push("HTTP/1.1 302 Found\r\nlocation: /again\r\n\r\n")
+    }
+    print(http.get("http://127.0.0.1:{(try answer_with(loops)).port()}"))
+}

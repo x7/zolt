@@ -1,0 +1,8 @@
+error: there is no module called `jsn`
+ --> errors/import.zolt:1:1
+  |
+1 | import jsn
+  | ^^^^^^^^^^
+  help: did you mean `json`?
+
+exit 1

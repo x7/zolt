@@ -1,0 +1,21 @@
+circle(2.0) 12.0
+rect(2.0, 3.5) 7.0
+empty 0.0
+true false
+green true [blue, red] red
+zero
+few
+minus one
+lots: 500
+some
+[1, 2, 3, 5, 8, 9]
+Stack { items: [] } b a none
+Stack { items: [1, 2] }
+Pair { first: "one", second: 1 } Pair { first: 1.5, second: true }
+Node { value: 2, next: Node { value: 1, next: Node { value: 0, next: none } } }
+3
+Config { name: "default", size: 17, tag: none } Config { name: "x", size: 16, tag: "y" }
+2
+yes 1
+no
+circle 1.0

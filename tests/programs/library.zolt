@@ -1,0 +1,67 @@
+import fs
+import math
+import os
+import random
+import time
+
+struct Item {
+    name: string
+    size: int
+}
+
+fn run_command(command: string) -> string! {
+    if os.platform() == "windows" {
+        return os.run("cmd", ["/c", command])
+    }
+    return os.run("sh", ["-c", command])
+}
+
+fn main() -> void! {
+    const folder = "{os.env("TMPDIR") ?? os.env("TEMP") ?? "/tmp"}/zolt-test-{random.int(0, 1 << 40)}"
+    try fs.make_dir("{folder}/inner")
+    const file = "{folder}/a.txt"
+    try fs.write(file, "one\n")
+    try fs.append(file, "two\n")
+    print((try fs.read(file)).lines(), fs.exists(file), fs.is_dir(folder), fs.is_dir(file))
+    print(try fs.list(folder))
+    try fs.remove(file)
+    print(fs.exists(file), fs.write("{folder}/no/such/file", "x").is_err())
+
+    print(os.args(), os.env("ZOLT_SURELY_NOT_SET"))
+    print(["macos", "linux", "windows"].contains(os.platform()))
+    print((try run_command("echo a b")).trim(), os.run("zolt-no-such-program", []))
+    print(run_command("exit 3").is_err())
+    if os.platform() == "windows" {
+        try os.run("cmd", ["/c", "rmdir", "/s", "/q", folder.replace("/", "\\")])
+    } else {
+        try os.run("rm", ["-r", folder])
+    }
+    print(fs.exists(folder))
+
+    print(math.sqrt(16), math.pow(2, 10), math.sin(0), math.is_nan(math.sqrt(-1)))
+    print(math.pi.fixed(4), math.log(math.e), math.atan2(1, 1) * 4 == math.pi)
+
+    let inside = true
+    for _ in 0..10000 {
+        const n = random.int(-3, 4)
+        const f = random.float()
+        inside = inside && n >= -3 && n < 4 && f >= 0.0 && f < 1.0
+    }
+    print(inside, random.pick([7, 7, 7]), random.pick<int>([]))
+    const cards: [int] = []
+    for i in 0..52 {
+        cards.push(i)
+    }
+    random.shuffle(cards)
+    print(cards.sum(), cards.len())
+
+    const start = time.clock()
+    sleep(20)
+    const elapsed = time.clock() - start
+    print(elapsed >= 19.0, elapsed < 2000.0, time.now() > 1700000000000)
+
+    const a = {"x": [Item { name: "a", size: 1 }]}
+    const b = {"x": [Item { name: "a", size: 1 }]}
+    print(a == b, a)
+    print("5".to_int().map((n) => n * 2), some(3).is_some(), ok(1).is_ok())
+}

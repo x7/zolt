@@ -1,0 +1,79 @@
+fn worker(id: int, jobs: Channel<int>, results: Channel<string>) {
+    for job in jobs {
+        results.send("{id}:{job * job}")
+    }
+    results.send("done")
+}
+
+fn produce(out: Channel<int>, count: int) {
+    for i in 0..count {
+        out.send(i)
+    }
+    out.close()
+}
+
+fn main() {
+    const jobs = channel<int>(2)
+    const results = channel<string>()
+    for id in 0..3 {
+        spawn worker(id, jobs, results)
+    }
+    spawn {
+        for i in 1..=5 {
+            jobs.send(i)
+        }
+        jobs.close()
+    }
+    let finished = 0
+    let answers: [int] = []
+    while finished < 3 {
+        const message = results.recv() ?? "closed"
+        if message == "done" {
+            finished += 1
+        } else {
+            answers.push(message.split(":")[1].to_int() ?? 0)
+        }
+    }
+    answers.sort()
+    print(answers)
+
+    const numbers = channel<int>()
+    spawn produce(numbers, 100000)
+    let sum = 0
+    while let n = numbers.recv() {
+        sum += n
+    }
+    print(sum, numbers.recv())
+
+    // Arguments are worked out when the task starts.
+    let i = 0
+    const order = channel<int>(10)
+    while i < 3 {
+        spawn order.send(i)
+        i += 1
+    }
+    print(order.recv(), order.recv(), order.recv())
+
+    const timers = channel<string>()
+    spawn { sleep(30); timers.send("slow") }
+    spawn { sleep(5); timers.send("fast") }
+    print(timers.recv() ?? "", timers.recv() ?? "")
+
+    // Many tasks at once, with garbage being made in all of them.
+    const many = channel<int>()
+    for n in 0..5000 {
+        spawn {
+            let text = "task"
+            for _ in 0..20 {
+                text = text + "."
+                yield_now()
+            }
+            many.send(text.len() + n)
+        }
+    }
+    let total = 0
+    for _ in 0..5000 {
+        total += many.recv() ?? 0
+    }
+    print(total)
+}

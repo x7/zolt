@@ -1,0 +1,723 @@
+import net
+import time
+
+extern fn zolt_print_error(text: string)
+
+struct Request {
+    method: string
+    path: string
+    query: {string: string}
+    // Header names are in lower case. When a header is there several times,
+    // its values are joined with a comma.
+    headers: {string: string}
+    body: string
+}
+
+struct Response {
+    status: int = 200
+    headers: {string: string} = {}
+    body: string = ""
+}
+
+const max_header_size = 65536
+const max_body_size = 16777216
+const max_download_size = 1073741824
+const max_connections = 5000
+
+// Milliseconds a server waits for the next request on an open connection, for
+// some progress during one, and for a whole request to arrive.
+const idle_timeout = 60000
+const progress_timeout = 30000
+const header_timeout = 30000
+const request_timeout = 300000
+
+const too_big = "too big"
+const closed = "connection closed"
+const timed_out = "timed out"
+
+fn text(body: string) -> Response {
+    return Response { headers: {"content-type": "text/plain; charset=utf-8"}, body }
+}
+
+fn html(body: string) -> Response {
+    return Response { headers: {"content-type": "text/html; charset=utf-8"}, body }
+}
+
+fn json(body: string) -> Response {
+    return Response { headers: {"content-type": "application/json"}, body }
+}
+
+fn status(code: int, body: string) -> Response {
+    return Response { status: code, headers: {"content-type": "text/plain; charset=utf-8"}, body }
+}
+
+// ----- Server -----
+
+// Answers requests on this machine until the program stops. Every connection
+// gets its own task. If the handler crashes, only that request fails.
+fn serve(port: int, handler: fn(Request) -> Response) -> void! {
+    serve_on(try net.listen(port), handler)
+}
+
+// Like `serve`, but for https and for requests from other machines too. The
+// certificate and its key are the contents of PEM files.
+fn serve_secure(port: int, certificate: string, key: string, handler: fn(Request) -> Response) -> void! {
+    serve_on(try net.listen_secure("0.0.0.0", port, certificate, key), handler)
+}
+
+// Runs until the listener is closed.
+fn serve_on(listener: net.Listener, handler: fn(Request) -> Response) {
+    let open = 0
+    while listener.port() != 0 {
+        if open >= max_connections {
+            sleep(10)
+            continue
+        }
+        match listener.accept() {
+            ok(connection) => {
+                open += 1
+                spawn {
+                    const outcome = attempt(() => handle_connection(connection, handler))
+                    if let reason = outcome.problem() {
+                        zolt_print_error("a connection crashed: {reason}\n")
+                        connection.close()
+                    }
+                    open -= 1
+                }
+            }
+            // Usually too many open connections. Give some time to close.
+            err(_) => sleep(10)
+        }
+    }
+}
+
+fn handle_connection(connection: net.Connection, handler: fn(Request) -> Response) {
+    const reader = Reader { connection, is_server: true, max_size: max_body_size }
+    while true {
+        let keep_open = false
+        match read_request(reader) {
+            ok(incoming) => {
+                const request = incoming.request
+                let response = Response {}
+                match attempt(() => handler(request)) {
+                    ok(answer) => response = answer
+                    err(reason) => {
+                        zolt_print_error("{request.method} {request.path} crashed: {reason}\n")
+                        response = status(500, "something went wrong")
+                    }
+                }
+                const answer = format_response(response, incoming.keep_open, request.method != "HEAD")
+                connection.set_timeout(progress_timeout)
+                keep_open = connection.write(answer).is_ok() && incoming.keep_open
+            }
+            err(reason) => {
+                // Nobody needs an answer when there was no question.
+                if reason != closed && (reader.has_started || reason != timed_out) {
+                    connection.set_timeout(progress_timeout)
+                    let _ = connection.write(format_response(refusal(reason), false, true))
+                }
+            }
+        }
+        if !keep_open {
+            break
+        }
+    }
+    connection.close()
+}
+
+fn refusal(reason: string) -> Response {
+    return match reason {
+        "timed out" => status(408, "the request took too long")
+        "too big" => status(413, "the request is too big")
+        _ => status(400, reason)
+    }
+}
+
+struct Incoming {
+    request: Request
+    keep_open: bool
+}
+
+fn read_request(reader: Reader) -> Incoming! {
+    const message = try read_message(reader, true)
+    const parts = message.first_line.split(" ")
+    if parts.len() != 3 || !is_name(parts[0]) || !parts[2].starts_with("HTTP/1.") {
+        return error("bad request")
+    }
+    let path = parts[1]
+    let query: {string: string} = {}
+    if let mark = path.index_of("?") {
+        query = parse_query(path[mark + 1..path.len()])
+        path = path[0..mark]
+    }
+    const request = Request {
+        method: parts[0],
+        path: decode(path),
+        query,
+        headers: message.headers,
+        body: message.body,
+    }
+    return Incoming { request, keep_open: wants_keep_open(parts[2], message.headers) }
+}
+
+fn wants_keep_open(version: string, headers: {string: string}) -> bool {
+    const wanted = (headers["connection"] ?? "").lower()
+    if version == "HTTP/1.0" {
+        return wanted == "keep-alive"
+    }
+    return wanted != "close"
+}
+
+fn format_response(response: Response, keep_open: bool, with_body: bool) -> string {
+    let lines = ["HTTP/1.1 {response.status} {reason_for(response.status)}"]
+    add_headers(lines, response.headers)
+    const has_body = response.status >= 200 && response.status != 204 && response.status != 304
+    if has_body {
+        lines.push("content-length: {response.body.len()}")
+    }
+    lines.push(if keep_open { "connection: keep-alive" } else { "connection: close" })
+    const body = if has_body && with_body { response.body } else { "" }
+    return lines.join("\r\n") + "\r\n\r\n" + body
+}
+
+// Leaves out headers that say how the message is sent, since that isn't up to
+// whoever wrote them, and headers with a name that isn't allowed.
+fn add_headers(lines: [string], headers: {string: string}) {
+    for name, value in headers {
+        const is_ours = match name.lower() {
+            "content-length" | "transfer-encoding" | "connection" => true
+            _ => false
+        }
+        if !is_ours && is_name(name) {
+            lines.push("{name}: {clean_header(value)}")
+        }
+    }
+}
+
+// Line breaks in a header would let its value add headers of its own.
+fn clean_header(value: string) -> string {
+    return value.replace("\r", " ").replace("\n", " ")
+}
+
+// Whether something can be a method or the name of a header.
+fn is_name(text: string) -> bool {
+    for i in 0..text.len() {
+        const byte = text.byte(i)
+        const is_letter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        const is_digit = byte >= 48 && byte <= 57
+        if !is_letter && !is_digit && !"!#$%&'*+-.^_`|~".contains(from_bytes([byte])) {
+            return false
+        }
+    }
+    return text.len() > 0
+}
+
+fn reason_for(status: int) -> string {
+    return match status {
+        200 => "OK"
+        201 => "Created"
+        202 => "Accepted"
+        204 => "No Content"
+        301 => "Moved Permanently"
+        302 => "Found"
+        303 => "See Other"
+        304 => "Not Modified"
+        307 => "Temporary Redirect"
+        308 => "Permanent Redirect"
+        400 => "Bad Request"
+        401 => "Unauthorized"
+        403 => "Forbidden"
+        404 => "Not Found"
+        405 => "Method Not Allowed"
+        408 => "Request Timeout"
+        409 => "Conflict"
+        413 => "Content Too Large"
+        422 => "Unprocessable Content"
+        429 => "Too Many Requests"
+        500 => "Internal Server Error"
+        502 => "Bad Gateway"
+        503 => "Service Unavailable"
+        _ => "Unknown"
+    }
+}
+
+// ----- Client -----
+
+// Asks for a page, going along when it has moved somewhere else.
+fn get(url: string) -> Response! {
+    return Client {}.get(url)
+}
+
+fn post(url: string, body: string, content_type: string) -> Response! {
+    return Client {}.post(url, body, content_type)
+}
+
+// Sends any kind of request. This doesn't follow redirects.
+fn send(method: string, url: string, headers: {string: string}, body: string) -> Response! {
+    return Client {}.send(method, url, headers, body)
+}
+
+// For changing the limits, like `http.Client \{ timeout: 5000 \}.get(url)`.
+struct Client {
+    // Milliseconds to wait for the server while it isn't doing anything.
+    timeout: int = 60000
+    max_size: int = max_download_size
+    max_redirects: int = 10
+
+    fn get(self, url: string) -> Response! {
+        let address = url
+        let left = self.max_redirects
+        while true {
+            const response = try self.send("GET", address, {}, "")
+            const has_moved = match response.status {
+                301 | 302 | 303 | 307 | 308 => true
+                _ => false
+            }
+            const target = response.headers["location"] ?? ""
+            if !has_moved || target == "" || self.max_redirects == 0 {
+                return response
+            }
+            if left == 0 {
+                return error("too many redirects")
+            }
+            left -= 1
+            const next = try (try parse_url(address)).follow(target)
+            if address.starts_with("https://") && !next.starts_with("https://") {
+                return error("{address} redirects to an address without https")
+            }
+            address = next
+        }
+    }
+
+    fn post(self, url: string, body: string, content_type: string) -> Response! {
+        return self.send("POST", url, {"content-type": content_type}, body)
+    }
+
+    fn send(self, method: string, url: string, headers: {string: string}, body: string) -> Response! {
+        const target = try parse_url(url)
+        if !is_name(method) {
+            return error("\"{method}\" isn't a method")
+        }
+        let lines = ["{method} {target.path} HTTP/1.1"]
+        const names = headers.keys().map((name) => name.lower())
+        for name in names {
+            if !is_name(name) {
+                return error("\"{name}\" can't be the name of a header")
+            }
+        }
+        if !names.contains("host") {
+            lines.push("host: {target.authority()}")
+        }
+        if !names.contains("user-agent") {
+            lines.push("user-agent: zolt")
+        }
+        lines.push("connection: close")
+        add_headers(lines, headers)
+        if body.len() > 0 || (method != "GET" && method != "HEAD") {
+            lines.push("content-length: {body.len()}")
+        }
+
+        const connection = if target.is_secure {
+            try net.connect_secure(target.host, target.port, self.timeout)
+        } else {
+            try net.connect_within(target.host, target.port, self.timeout)
+        }
+        const request = lines.join("\r\n") + "\r\n\r\n" + body
+        const reader = Reader { connection, is_server: false, max_size: self.max_size }
+        const outcome = exchange(reader, request, method != "HEAD")
+        connection.close()
+        return outcome
+    }
+}
+
+fn exchange(reader: Reader, request: string, with_body: bool) -> Response! {
+    // A server can answer and hang up before it has read everything. Then the
+    // answer says more than the failed write.
+    const sent = reader.connection.write(request)
+    while true {
+        const received = read_message(reader, with_body)
+        if let reason = received.problem() {
+            return error(sent.problem() ?? reason)
+        }
+        const message = try received
+        const parts = message.first_line.split(" ")
+        if parts.len() < 2 || !parts[0].starts_with("HTTP/1.") {
+            return error("the server sent something that isn't http")
+        }
+        const code = try parts[1].to_int().or_error("the server sent a bad status")
+        // Those below 200 only say that the real answer is on its way.
+        if code >= 200 {
+            return Response { status: code, headers: message.headers, body: message.body }
+        }
+    }
+}
+
+struct Url {
+    is_secure: bool
+    host: string
+    port: int
+    path: string
+
+    // The host and port, the way they are written in an address.
+    fn authority(self) -> string {
+        const host = if self.host.contains(":") { "[{self.host}]" } else { self.host }
+        const usual_port = if self.is_secure { 443 } else { 80 }
+        return if self.port == usual_port { host } else { "{host}:{self.port}" }
+    }
+
+    // The address that a link on this page leads to.
+    fn follow(self, link: string) -> string! {
+        const target = link.split("#")[0]
+        const scheme = if self.is_secure { "https:" } else { "http:" }
+        const start = target.lower()
+        if start.starts_with("http://") || start.starts_with("https://") {
+            return target
+        }
+        if target.starts_with("//") {
+            return scheme + target
+        }
+        const site = "{scheme}//{self.authority()}"
+        if target.starts_with("/") {
+            return site + target
+        }
+        const page = self.path.split("?")[0]
+        if target.starts_with("?") {
+            return site + page + target
+        }
+        const folders = page.split("/")
+        return site + folders.slice(0, folders.len() - 1).join("/") + "/" + target
+    }
+}
+
+fn parse_url(url: string) -> Url! {
+    const start = url[0..min(url.len(), 8)].lower()
+    const is_secure = start == "https://"
+    if !is_secure && !start.starts_with("http://") {
+        return error("the address has to start with http:// or https://")
+    }
+    const rest = url[if is_secure { 8 } else { 7 }..url.len()].split("#")[0]
+    let end = rest.len()
+    for mark in ["/", "?"] {
+        end = min(end, rest.index_of(mark) ?? end)
+    }
+    let host = rest[0..end]
+    let port = if is_secure { 443 } else { 80 }
+    let port_text = ""
+    if host.starts_with("[") {
+        // An address like [::1], which has colons of its own.
+        const close = try host.index_of("]").or_error("the address is missing a \"]\"")
+        port_text = host[close + 1..host.len()]
+        host = host[1..close]
+    } else if let colon = host.index_of(":") {
+        port_text = host[colon..host.len()]
+        host = host[0..colon]
+    }
+    if port_text != "" && port_text != ":" {
+        port = try port_text[1..port_text.len()].to_int().or_error("the port has to be a number")
+    }
+    if host == "" || host.contains("@") || !is_clean(host) {
+        return error("the address needs a host, like http://example.com")
+    }
+    let path = rest[end..rest.len()]
+    if !path.starts_with("/") {
+        path = "/" + path
+    }
+    if !is_clean(path) {
+        return error("the address can't have spaces or line breaks in it; see http.encode")
+    }
+    return Url { is_secure, host, port, path: escape_unicode(path) }
+}
+
+fn is_clean(text: string) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) <= 32 || text.byte(i) == 127 {
+            return false
+        }
+    }
+    return true
+}
+
+// ----- Reading messages -----
+
+struct Reader {
+    connection: net.Connection
+    buffer: string = ""
+    is_server: bool
+    max_size: int
+    // Whether a part of the next message has arrived.
+    has_started: bool = false
+    // When the message has to be complete, for servers.
+    deadline: float = 0.0
+
+    // Waits for more. Nothing is left when the other side is done.
+    fn more(self) -> string! {
+        if self.is_server {
+            const left = int(self.deadline - time.clock())
+            if left <= 0 {
+                return error(timed_out)
+            }
+            self.connection.set_timeout(if self.has_started { min(left, progress_timeout) } else { left })
+        }
+        const chunk = try self.connection.read()
+        if chunk != "" && !self.has_started {
+            self.has_started = true
+            self.deadline = time.clock() + header_timeout
+        }
+        return chunk
+    }
+
+    // Takes everything up to a marker, which is dropped.
+    fn take_until(self, marker: string) -> string! {
+        let searched = 0
+        while true {
+            if let end = self.buffer.index_after(marker, searched) {
+                const taken = self.buffer.slice_bytes(0, end)
+                self.buffer = self.buffer.slice_bytes(end + marker.len(), self.buffer.len())
+                return taken
+            }
+            if self.buffer.len() > max_header_size {
+                return error(too_big)
+            }
+            searched = max(0, self.buffer.len() - marker.len())
+            const chunk = try self.more()
+            if chunk == "" {
+                return error(closed)
+            }
+            self.buffer += chunk
+        }
+    }
+
+    fn take(self, count: int) -> string! {
+        let chunks = [self.buffer]
+        let size = self.buffer.len()
+        while size < count {
+            const chunk = try self.more()
+            if chunk == "" {
+                return error(closed)
+            }
+            chunks.push(chunk)
+            size += chunk.len()
+        }
+        const all = chunks.join("")
+        // What was sent as one piece can end in the middle of a character.
+        self.buffer = all.slice_bytes(count, all.len())
+        return all.slice_bytes(0, count)
+    }
+
+    // Takes everything until the other side is done.
+    fn take_all(self) -> string! {
+        let chunks = [self.buffer]
+        let size = self.buffer.len()
+        while size <= self.max_size {
+            const chunk = try self.more()
+            if chunk == "" {
+                return chunks.join("")
+            }
+            chunks.push(chunk)
+            size += chunk.len()
+        }
+        return error(too_big)
+    }
+}
+
+struct Message {
+    first_line: string
+    headers: {string: string}
+    body: string
+}
+
+fn read_message(reader: Reader, with_body: bool) -> Message! {
+    reader.has_started = reader.buffer != ""
+    reader.deadline = time.clock() + (if reader.has_started { header_timeout } else { idle_timeout })
+    const lines = (try reader.take_until("\r\n\r\n")).split("\r\n")
+    let headers: {string: string} = {}
+    for line in lines[1..lines.len()] {
+        const colon = try line.index_of(":").or_error("bad header")
+        const name = line[0..colon].lower()
+        const value = line[colon + 1..line.len()].trim()
+        if !is_name(name) {
+            return error("bad header")
+        }
+        if let earlier = headers[name] {
+            // Two different lengths are a way to trick servers.
+            if name == "content-length" && earlier != value {
+                return error("bad content length")
+            }
+            if name != "content-length" {
+                headers[name] = earlier + (if name == "cookie" { "; " } else { ", " }) + value
+            }
+        } else {
+            headers[name] = value
+        }
+    }
+    reader.deadline = time.clock() + request_timeout
+
+    const first_line = lines[0]
+    let body = ""
+    if with_body && can_have_body(first_line, reader.is_server) {
+        body = try read_body(reader, headers)
+    }
+    return Message { first_line, headers, body }
+}
+
+fn can_have_body(first_line: string, is_server: bool) -> bool {
+    const code = if is_server { "" } else { first_line.split(" ").get(1) ?? "" }
+    return code != "204" && code != "304" && !(code.len() == 3 && code.starts_with("1"))
+}
+
+fn read_body(reader: Reader, headers: {string: string}) -> string! {
+    const length = headers["content-length"]
+    if let encoding = headers["transfer-encoding"] {
+        if encoding.lower() != "chunked" || (reader.is_server && length.is_some()) {
+            return error("bad transfer encoding")
+        }
+        try invite(reader, headers)
+        return read_chunks(reader)
+    }
+    if let digits = length {
+        const size = try parse_length(digits)
+        if size > reader.max_size {
+            return error(too_big)
+        }
+        if size > 0 {
+            try invite(reader, headers)
+        }
+        return reader.take(size)
+    }
+    return if reader.is_server { "" } else { try reader.take_all() }
+}
+
+// Some clients ask before they send something big.
+fn invite(reader: Reader, headers: {string: string}) -> void! {
+    if reader.is_server && (headers["expect"] ?? "").lower() == "100-continue" {
+        try reader.connection.write("HTTP/1.1 100 Continue\r\n\r\n")
+    }
+}
+
+fn parse_length(digits: string) -> int! {
+    for i in 0..digits.len() {
+        if digits.byte(i) < 48 || digits.byte(i) > 57 {
+            return error("bad content length")
+        }
+    }
+    return digits.to_int().or_error("bad content length")
+}
+
+fn read_chunks(reader: Reader) -> string! {
+    let chunks: [string] = []
+    let total = 0
+    while true {
+        const line = try reader.take_until("\r\n")
+        const size = try parse_hex(line.split(";")[0].trim())
+        total += size
+        if total > reader.max_size {
+            return error(too_big)
+        }
+        if size == 0 {
+            // Skip any trailing headers.
+            let skipped = 0
+            while true {
+                const trailer = try reader.take_until("\r\n")
+                skipped += trailer.len()
+                if trailer == "" {
+                    return chunks.join("")
+                }
+                if skipped > max_header_size {
+                    return error(too_big)
+                }
+            }
+        }
+        chunks.push(try reader.take(size))
+        if (try reader.take(2)) != "\r\n" {
+            return error("bad chunk")
+        }
+    }
+}
+
+// ----- Encoding -----
+
+fn hex_digit(byte: int) -> int? {
+    if byte >= 48 && byte <= 57 {
+        return byte - 48
+    }
+    if byte >= 97 && byte <= 102 {
+        return byte - 87
+    }
+    if byte >= 65 && byte <= 70 {
+        return byte - 55
+    }
+    return none
+}
+
+fn parse_hex(digits: string) -> int! {
+    if digits.len() == 0 || digits.len() > 8 {
+        return error("bad chunk size")
+    }
+    let value = 0
+    for i in 0..digits.len() {
+        value = value * 16 + try hex_digit(digits.byte(i)).or_error("bad chunk size")
+    }
+    return value
+}
+
+fn parse_query(text: string) -> {string: string} {
+    let query: {string: string} = {}
+    for pair in text.split("&") {
+        if pair == "" {
+            continue
+        }
+        const equals = pair.index_of("=") ?? pair.len()
+        const value = if equals < pair.len() { pair[equals + 1..pair.len()] } else { "" }
+        query[decode(pair[0..equals].replace("+", " "))] = decode(value.replace("+", " "))
+    }
+    return query
+}
+
+// Turns `%20` and friends back into characters.
+fn decode(text: string) -> string {
+    if !text.contains("%") {
+        return text
+    }
+    let bytes: [int] = []
+    let i = 0
+    while i < text.len() {
+        const byte = text.byte(i)
+        if byte == 37 && i + 2 < text.len() {
+            if let high = hex_digit(text.byte(i + 1)) {
+                if let low = hex_digit(text.byte(i + 2)) {
+                    bytes.push(high * 16 + low)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        bytes.push(byte)
+        i += 1
+    }
+    return from_bytes(bytes)
+}
+
+// Letters from other alphabets have to be escaped in an address.
+fn escape_unicode(text: string) -> string {
+    let parts: [string] = []
+    for letter in text.chars() {
+        parts.push(if letter.byte(0) >= 128 { encode(letter) } else { letter })
+    }
+    return parts.join("")
+}
+
+// Makes text safe to put in a query string.
+fn encode(text: string) -> string {
+    let parts: [string] = []
+    for i in 0..text.len() {
+        const byte = text.byte(i)
+        const is_letter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        const is_digit = byte >= 48 && byte <= 57
+        if is_letter || is_digit || byte == 45 || byte == 46 || byte == 95 || byte == 126 {
+            parts.push(from_bytes([byte]))
+        } else {
+            parts.push("%" + byte.to_base(16).upper().pad_start(2, "0"))
+        }
+    }
+    return parts.join("")
+}

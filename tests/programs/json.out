@@ -1,0 +1,34 @@
+text("Zolt") number(12.0) none
+fast
+small
+a
+é😀"
+{"name":"Zolt","tags":["fast","small"],"size":1.5,"count":12,"ok":true,"none":null,"text":"a\né😀\"","empty":{},"list":[]}
+true
+{
+  "name": "Zolt",
+  "tags": [
+    "fast",
+    "small"
+  ],
+  "size": 1.5,
+  "count": 12,
+  "ok": true,
+  "none": null,
+  "text": "a\né😀\"",
+  "empty": {},
+  "list": []
+}
+unexpected end at line 1, column 1
+unexpected end at line 1, column 4
+expected `:` at line 1, column 6
+unexpected text at line 1, column 2
+unexpected text at line 1, column 1
+this string never ends at line 1, column 5
+unexpected text after the end at line 1, column 5
+expected a name in quotes at line 1, column 8
+unexpected text at line 3, column 7
+expected a digit at line 1, column 3
+unknown escape at line 1, column 3
+ok(list([number(-0.5), number(1000.0), number(-12.0), number(0.01)]))
+err("too deeply nested at line 1, column 1002")

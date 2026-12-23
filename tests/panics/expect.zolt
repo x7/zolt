@@ -1,0 +1,4 @@
+fn main() {
+    const name: string? = none
+    print(name.expect("a name is required"))
+}

@@ -1,0 +1,40 @@
+{
+  "name": "zolt",
+  "displayName": "Zolt",
+  "description": "Colors, mistakes and formatting for the Zolt language",
+  "version": "0.1.0",
+  "publisher": "zolt",
+  "license": "MIT",
+  "engines": { "vscode": "^1.75.0" },
+  "categories": ["Programming Languages", "Formatters", "Linters"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:zolt"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "zolt",
+        "aliases": ["Zolt"],
+        "extensions": [".zolt"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "zolt",
+        "scopeName": "source.zolt",
+        "path": "./syntaxes/zolt.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Zolt",
+      "properties": {
+        "zolt.path": {
+          "type": "string",
+          "default": "zolt",
+          "scope": "machine",
+          "description": "Where to find the zolt program."
+        }
+      }
+    }
+  }
+}

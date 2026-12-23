@@ -1,0 +1,63 @@
+extern fn zolt_fs_read(path: string) -> string!
+extern fn zolt_fs_write(path: string, contents: string) -> void!
+extern fn zolt_fs_append(path: string, contents: string) -> void!
+extern fn zolt_fs_exists(path: string) -> bool
+extern fn zolt_fs_is_dir(path: string) -> bool
+extern fn zolt_fs_remove(path: string) -> void!
+extern fn zolt_fs_make_dir(path: string) -> void!
+extern fn zolt_fs_list(path: string) -> [string]!
+
+fn describe<T>(result: T!, action: string, path: string) -> T! {
+    return match result {
+        ok(value) => ok(value)
+        err(reason) => error("could not {action} {path}: {reason}")
+    }
+}
+
+fn read(path: string) -> string! {
+    return describe(zolt_fs_read(path), "read", path)
+}
+
+fn write(path: string, contents: string) -> void! {
+    try describe_action(zolt_fs_write(path, contents), "write", path)
+}
+
+fn append(path: string, contents: string) -> void! {
+    try describe_action(zolt_fs_append(path, contents), "write", path)
+}
+
+fn exists(path: string) -> bool {
+    return zolt_fs_exists(path)
+}
+
+fn is_dir(path: string) -> bool {
+    return zolt_fs_is_dir(path)
+}
+
+// Deletes a file.
+fn remove(path: string) -> void! {
+    try describe_action(zolt_fs_remove(path), "remove", path)
+}
+
+// Creates a folder, along with any missing folders above it.
+fn make_dir(path: string) -> void! {
+    try describe_action(zolt_fs_make_dir(path), "create", path)
+}
+
+// The names of the files and folders in a folder, sorted.
+fn list(path: string) -> [string]! {
+    return describe(zolt_fs_list(path), "list", path)
+}
+
+fn describe_action(result: void!, action: string, path: string) -> void! {
+    if let reason = failure(result) {
+        return error("could not {action} {path}: {reason}")
+    }
+}
+
+fn failure(result: void!) -> string? {
+    return match result {
+        ok() => none
+        err(reason) => reason
+    }
+}

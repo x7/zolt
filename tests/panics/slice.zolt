@@ -1,0 +1,3 @@
+fn main() {
+    print("h\u{e9}llo"[0..2])
+}

@@ -1,0 +1,2348 @@
+// Checks types and writes C code in one pass.
+//
+// Every expression becomes a few C statements plus a short piece of C, its
+// value, that can be used after them. Generic functions are compiled once
+// for each set of types they are used with.
+
+import "./ast.zolt"
+import "./lexer.zolt"
+import "./program.zolt"
+import "./types.zolt"
+
+const word = types.Type.int
+const real = types.Type.float
+const truth = types.Type.bool
+const text = types.Type.string
+const void = types.Type.void
+const never = types.Type.never
+
+struct Value {
+    code: string
+    type: types.Type
+}
+
+// A variable. Whether it lives in a box shared with closures is only known
+// at the end, so code refers to it through macros that are written last.
+struct Variable {
+    id: int
+    name: string
+    type: types.Type
+    mutable: bool
+    // The variable of the enclosing function that this one stands for.
+    origin: Variable?
+    captured: bool = false
+    assigned: bool = false
+
+    fn root(self) -> Variable {
+        return match self.origin {
+            some(origin) => origin.root()
+            none => self
+        }
+    }
+}
+
+struct Loop {
+    next: string
+    exit: string
+}
+
+struct Capture {
+    outer: Variable
+    inner: Variable
+}
+
+// The function being compiled. Closures get one of their own.
+struct Frame {
+    module: int
+    bindings: {string: types.Type}
+    // Unknown while working out what a closure returns.
+    result: types.Type?
+    parent: Frame?
+    code: [string] = []
+    scopes: [[Variable]] = [[]]
+    loops: [Loop] = []
+    locals: [Variable] = []
+    captures: [Capture] = []
+}
+
+struct Instance {
+    info: program.FunctionInfo
+    arguments: [types.Type]
+    name: string
+}
+
+struct Branch {
+    code: [string]
+    value: Value
+}
+
+// Something with a name that isn't a value.
+enum Path {
+    module(int)
+    type(int, [ast.TypeExpr])
+}
+
+struct Inferred {
+    bindings: {string: types.Type}
+    values: [Value]
+}
+
+fn is_float(type: types.Type) -> bool {
+    return type == types.Type.float
+}
+
+fn c_type(type: types.Type) -> string {
+    return if is_float(type) { "F" } else { "I" }
+}
+
+fn load(type: types.Type) -> string {
+    return if is_float(type) { "LF" } else { "LI" }
+}
+
+struct Compiler {
+    program: program.Program
+    entry: int
+    frame: Frame
+    count: int = 0
+    // Pieces of the C file.
+    macros: [string] = []
+    data: [string] = []
+    prototypes: [string] = []
+    functions: [string] = []
+    variables: [Variable] = []
+    strings: {string: string} = {}
+    descriptors: {string: string} = {}
+    instances: {string: string} = {}
+    pending: [Instance] = []
+    function_values: {string: string} = {}
+    externs: {string: bool} = {}
+
+    // ----- Small helpers -----
+
+    fn source(self) -> lexer.Source {
+        return self.program.modules[self.frame.module].source
+    }
+
+    fn fail(self, at: int, message: string) -> never {
+        self.source().fail(at, message)
+    }
+
+    fn show(self, type: types.Type) -> string {
+        return self.program.show(type)
+    }
+
+    fn unique(self, prefix: string) -> string {
+        self.count += 1
+        return "{prefix}{self.count}"
+    }
+
+    fn emit(self, line: string) {
+        self.frame.code.push(line)
+    }
+
+    // Stores a value in a new C variable, so it is worked out right now.
+    fn keep(self, code: string, type: types.Type) -> Value {
+        const name = self.unique("t")
+        self.emit("{c_type(type)} {name} = {code};")
+        return Value { code: name, type }
+    }
+
+    fn as_word(self, value: Value) -> string {
+        return if is_float(value.type) { "to_word({value.code})" } else { value.code }
+    }
+
+    fn from_word(self, code: string, type: types.Type) -> string {
+        return if is_float(type) { "to_float({code})" } else { code }
+    }
+
+    fn allocate(self, words: int, scan: bool) -> string {
+        return self.keep("zolt_alloc({max(words, 1) * 8}, {int(scan)})", word).code
+    }
+
+    fn string(self, contents: string) -> string {
+        if let name = self.strings[contents] {
+            return "(I)&{name}"
+        }
+        const name = self.unique("s")
+        self.strings[contents] = name
+        const size = contents.len()
+        self.data.push("static struct \{ I length; char text[{size + 1}]; \} {name} = \{{size}, {quote(contents)}\};")
+        return "(I)&{name}"
+    }
+
+    fn location(self, at: int) -> string {
+        return self.string(self.source().locate(at))
+    }
+
+    // Runs something and returns the code it wrote, instead of adding it.
+    fn collect(self, action: fn()) -> [string] {
+        const saved = self.frame.code
+        self.frame.code = []
+        action()
+        const written = self.frame.code
+        self.frame.code = saved
+        return written
+    }
+
+    // ----- Type descriptors -----
+
+    // Describes a type for printing and comparing. The layout is explained in
+    // the runtime.
+    fn descriptor(self, type: types.Type) -> string {
+        const key = self.show(type)
+        if let name = self.descriptors[key] {
+            return "(I){name}"
+        }
+        const name = self.unique("d")
+        self.descriptors[key] = name
+        const words: [string] = match type {
+            int => ["0"]
+            float => ["1"]
+            bool => ["2"]
+            string => ["3"]
+            array(item) => ["4", self.descriptor(item)]
+            map(key, value) => ["5", self.descriptor(key), self.descriptor(value)]
+            optional(inner) => ["6", self.descriptor(inner), str(int(self.program.is_boxed(inner)))]
+            result(inner) => ["7", self.descriptor(inner)]
+            function(_, _) => ["10"]
+            channel(_) => ["11"]
+            named(id, arguments) => {
+                const info = self.program.types[id]
+                if info.is_enum { self.enum_words(id, arguments) } else { self.struct_words(id, arguments) }
+            }
+            _ => ["12"]
+        }
+        // Declared first, because types can contain themselves.
+        self.prototypes.push("static I {name}[{words.len()}];")
+        self.data.push("static I {name}[{words.len()}] = \{{words.join(", ")}\};")
+        return "(I){name}"
+    }
+
+    fn struct_words(self, id: int, arguments: [types.Type]) -> [string] {
+        const info = self.program.types[id]
+        const words = ["8", self.string(info.name), str(info.fields.len())]
+        for i, type in self.program.field_types(id, arguments) {
+            words.push(self.string(info.decl.fields[i].name))
+            words.push(self.descriptor(type))
+        }
+        return words
+    }
+
+    fn enum_words(self, id: int, arguments: [types.Type]) -> [string] {
+        const info = self.program.types[id]
+        const words = ["9", self.string(info.name), str(int(info.is_plain())), str(info.variants.len())]
+        for i, variant in info.decl.variants {
+            const inner = [self.string(variant.name), str(variant.fields.len())]
+            for type in self.program.variant_types(id, arguments, i) {
+                inner.push(self.descriptor(type))
+            }
+            const name = self.unique("d")
+            self.data.push("static I {name}[{inner.len()}] = \{{inner.join(", ")}\};")
+            words.push("(I){name}")
+        }
+        return words
+    }
+
+    // ----- Variables -----
+
+    fn scoped<T>(self, action: fn() -> T) -> T {
+        self.frame.scopes.push([])
+        const result = action()
+        self.frame.scopes.pop()
+        return result
+    }
+
+    fn in_scope(self, action: fn()) {
+        self.frame.scopes.push([])
+        action()
+        self.frame.scopes.pop()
+    }
+
+    fn new_variable(self, name: string, type: types.Type, mutable: bool) -> Variable {
+        self.count += 1
+        const variable = Variable { id: self.count, name, type, mutable }
+        self.variables.push(variable)
+        self.frame.locals.push(variable)
+        return variable
+    }
+
+    fn add_to_scope(self, variable: Variable) {
+        self.frame.scopes[self.frame.scopes.len() - 1].push(variable)
+    }
+
+    fn declare(self, name: string, value: Value, mutable: bool) -> Variable {
+        const variable = self.new_variable(name, value.type, mutable)
+        self.emit("NEW{variable.id}({value.code});")
+        self.add_to_scope(variable)
+        return variable
+    }
+
+    fn find_in(self, frame: Frame, name: string) -> Variable? {
+        let level = frame.scopes.len() - 1
+        while level >= 0 {
+            const scope = frame.scopes[level]
+            let i = scope.len() - 1
+            while i >= 0 {
+                if scope[i].name == name {
+                    return scope[i]
+                }
+                i -= 1
+            }
+            level -= 1
+        }
+        return none
+    }
+
+    // Finds a variable, capturing it if it belongs to an outer function.
+    fn lookup(self, name: string) -> Variable? {
+        return self.lookup_from(self.frame, name)
+    }
+
+    fn lookup_from(self, frame: Frame, name: string) -> Variable? {
+        if let found = self.find_in(frame, name) {
+            return found
+        }
+        const outer = try self.lookup_from(try frame.parent, name)
+        outer.root().captured = true
+        self.count += 1
+        const inner = Variable {
+            id: self.count,
+            name,
+            type: outer.type,
+            mutable: outer.mutable,
+            origin: outer,
+        }
+        self.variables.push(inner)
+        frame.locals.push(inner)
+        frame.scopes[0].push(inner)
+        frame.captures.push(Capture { outer, inner })
+        return inner
+    }
+
+    fn is_variable(self, name: string) -> bool {
+        let frame: Frame? = self.frame
+        while let here = frame {
+            if self.find_in(here, name) != none {
+                return true
+            }
+            frame = here.parent
+        }
+        return false
+    }
+
+    fn write_variable_macros(self) {
+        for variable in self.variables {
+            const id = variable.id
+            const type = c_type(variable.type)
+            const root = variable.root()
+            const scan = int(self.program.is_pointer(variable.type))
+            if root.captured && root.assigned {
+                self.macros.push("#define DECLARE{id} I v{id}")
+                self.macros.push("#define V{id} (*({type} *)v{id})")
+                self.macros.push("#define NEW{id}(value) v{id} = zolt_alloc(8, {scan}), V{id} = value")
+                self.macros.push("#define CAPTURE{id}(object, n) LI(object, n) = v{id}")
+                self.macros.push("#define RESTORE{id}(object, n) v{id} = LI(object, n)")
+            } else {
+                self.macros.push("#define DECLARE{id} {type} v{id}")
+                self.macros.push("#define V{id} v{id}")
+                self.macros.push("#define NEW{id}(value) v{id} = value")
+                self.macros.push("#define CAPTURE{id}(object, n) {load(variable.type)}(object, n) = v{id}")
+                self.macros.push("#define RESTORE{id}(object, n) v{id} = {load(variable.type)}(object, n)")
+            }
+        }
+    }
+
+    // ----- Whole programs -----
+
+    fn run(self) -> string {
+        const init = self.compile_globals()
+        const module = self.program.modules[self.entry]
+        const main = match module.functions["main"] {
+            some(main) => main
+            none => module.source.fail(0, "there is no `main` function")
+        }
+        const main_name = self.instance(main, [])
+        let done = 0
+        while done < self.pending.len() {
+            self.compile_instance(self.pending[done])
+            done += 1
+        }
+        self.write_variable_macros()
+
+        let entry = ["static void run_program(void) \{", "    {init}();"]
+        if main.result == void {
+            entry.push("    {main_name}();")
+        } else {
+            entry.push("    I result = {main_name}();")
+            entry.push("    if (LI(result, 0)) zolt_main_failed(LI(result, 1));")
+        }
+        entry.push("\}")
+        const count = max(self.program.globals.len(), 1)
+        const start = [
+            "int main(void) \{",
+            "    zolt_start((I)run_program, (I)globals, {count});",
+            "    return 0;",
+            "\}",
+        ]
+        const parts = [
+            ["#include \"support.h\"", "static I globals[{count}];"],
+            self.macros,
+            self.prototypes,
+            self.data,
+            self.functions,
+            entry,
+            start,
+        ]
+        return parts.map((lines) => lines.join("\n")).join("\n\n") + "\n"
+    }
+
+    fn compile_globals(self) -> string {
+        const name = self.unique("f")
+        for info in self.program.globals {
+            self.frame.module = info.module
+            let value = Value { code: "0", type: word }
+            if let type = info.decl.type {
+                value = self.expr_as(info.decl.value, self.resolve(type))
+            } else {
+                value = self.expr(info.decl.value, none)
+            }
+            info.type = value.type
+            self.emit("{load(value.type)}(globals, {info.id}) = {value.code};")
+        }
+        self.finish(name, [], void, self.frame.code)
+        return name
+    }
+
+    fn instance(self, info: program.FunctionInfo, arguments: [types.Type]) -> string {
+        const key = "{info.id}<{arguments.map((type) => self.show(type)).join(", ")}>"
+        if let name = self.instances[key] {
+            return name
+        }
+        // Only code that keeps wrapping types in other types gets here.
+        if key.len() > 4000 {
+            self.fail(info.decl.at, "this generic function needs endlessly many versions of itself")
+        }
+        const name = self.unique("f")
+        self.instances[key] = name
+        self.pending.push(Instance { info, arguments, name })
+        return name
+    }
+
+    fn compile_instance(self, instance: Instance) {
+        const info = instance.info
+        let bindings: {string: types.Type} = {}
+        for i, name in info.type_params {
+            bindings[name] = instance.arguments[i]
+        }
+        const result = types.substitute(info.result, bindings)
+        self.frame = Frame { module: info.module, bindings, result }
+        const params: [Variable] = []
+        for i, param in info.decl.params {
+            const variable = self.new_variable(param.name, types.substitute(info.params[i], bindings), true)
+            self.add_to_scope(variable)
+            params.push(variable)
+        }
+        if self.block(info.decl.body) {
+            self.end_of_function(result, info.decl.at)
+        }
+        self.finish(instance.name, params, result, self.frame.code)
+    }
+
+    fn end_of_function(self, result: types.Type, at: int) {
+        match result {
+            void => {}
+            result(void) => self.emit("return (I)ok_nothing;")
+            _ => self.fail(at, "this function has to return `{self.show(result)}`")
+        }
+    }
+
+    // Puts a finished function together from its parts.
+    fn finish(self, name: string, params: [Variable], result: types.Type, body: [string]) {
+        const inputs = params.map((param) => "{c_type(param.type)} p{param.id}")
+        const is_closure = self.frame.parent != none
+        if is_closure {
+            inputs.insert(0, "I closure")
+        }
+        const output = if result == void { "void" } else { c_type(result) }
+        const listed = if inputs.len() == 0 { "void" } else { inputs.join(", ") }
+        const header = "static {output} {name}({listed})"
+        self.prototypes.push("{header};")
+        self.functions.push("{header} \{")
+        for variable in self.frame.locals {
+            self.functions.push("DECLARE{variable.id};")
+        }
+        for i, capture in self.frame.captures {
+            self.functions.push("RESTORE{capture.inner.id}(closure, {i + 1});")
+        }
+        for param in params {
+            self.functions.push("NEW{param.id}(p{param.id});")
+        }
+        self.functions.extend(body)
+        if result != void {
+            self.functions.push("__builtin_unreachable();")
+        }
+        self.functions.push("\}")
+    }
+
+    fn resolve(self, type: ast.TypeExpr) -> types.Type {
+        const params = self.frame.bindings.keys()
+        const resolved = self.program.resolve(type, self.frame.module, params)
+        return types.substitute(resolved, self.frame.bindings)
+    }
+
+    // ----- Statements -----
+
+    // Compiles statements and says whether execution can go on after them.
+    fn block(self, body: [ast.Stmt]) -> bool {
+        return self.scoped(() => self.statements(body))
+    }
+
+    fn statements(self, body: [ast.Stmt]) -> bool {
+        let finishes = true
+        for statement in body {
+            finishes = self.statement(statement) && finishes
+        }
+        return finishes
+    }
+
+    fn statement(self, statement: ast.Stmt) -> bool {
+        const at = statement.at
+        match statement.kind {
+            declare(name, mutable, annotation, value) => {
+                let checked = Value { code: "0", type: word }
+                if let type = annotation {
+                    checked = self.expr_as(value, self.resolve(type))
+                } else {
+                    checked = self.expr(value, none)
+                }
+                if name != "_" {
+                    if checked.type != never {
+                        self.require_known(checked.type, value.at)
+                    }
+                    self.declare(name, checked, mutable)
+                }
+                return checked.type != never
+            }
+            assign(target, operator, value) => self.assign(target, operator, value, at)
+            repeat(condition, body) => return self.while_loop(condition, body)
+            each(first, second, iterable, body) => self.for_loop(first, second, iterable, body)
+            give(value) => {
+                self.give(value, at)
+                return false
+            }
+            leave | skip => {
+                const here = match self.frame.loops.last() {
+                    some(here) => here
+                    none => self.fail(at, "this only works inside a loop")
+                }
+                const is_break = match statement.kind {
+                    leave => true
+                    _ => false
+                }
+                self.emit("goto {if is_break { here.exit } else { here.next }};")
+                return false
+            }
+            start(task) => self.spawn_task(task)
+            plain(expr) => return self.discard(expr)
+        }
+        return true
+    }
+
+    // Compiles an expression whose value isn't used.
+    fn discard(self, expr: ast.Expr) -> bool {
+        const value = match expr.kind {
+            branch(condition, then_body, else_body) => self.branch(condition, then_body, else_body, none, false)
+            choose(subject, arms) => self.choose(subject, arms, none, false, expr.at)
+            block(body) => return self.block(body)
+            _ => self.expr(expr, none)
+        }
+        match value.type {
+            result(_) | failure => self.fail(expr.at, "this can fail, but the error is never looked at")
+            _ => {}
+        }
+        return value.type != never
+    }
+
+    fn give(self, value: ast.Expr?, at: int) {
+        const expected = self.frame.result
+        match value {
+            none => {
+                if expected == none {
+                    self.frame.result = void
+                }
+                self.finish_empty_return(at)
+            }
+            some(value) => {
+                if let type = expected {
+                    if type == void {
+                        const checked = self.expr(value, none)
+                        if checked.type != void && checked.type != never {
+                            self.fail(at, "this function doesn't return a value")
+                        }
+                        self.emit("return;")
+                        return
+                    }
+                    self.emit("return {self.expr_as(value, type).code};")
+                    return
+                }
+                const checked = self.expr(value, none)
+                self.require_known(checked.type, value.at)
+                self.frame.result = checked.type
+                self.emit("return {checked.code};")
+            }
+        }
+    }
+
+    fn finish_empty_return(self, at: int) {
+        match self.frame.result ?? void {
+            void => self.emit("return;")
+            result(void) => self.emit("return (I)ok_nothing;")
+            type => self.fail(at, "this function has to return `{self.show(type)}`")
+        }
+    }
+
+    fn assign(self, target: ast.Expr, operator: string, value: ast.Expr, at: int) {
+        match target.kind {
+            name(name, _) => {
+                if let variable = self.lookup(name) {
+                    if !variable.mutable {
+                        self.fail(target.at, "`{name}` can't be changed")
+                    }
+                    variable.root().assigned = true
+                    const old = if operator == "" { "0" } else { self.keep("V{variable.id}", variable.type).code }
+                    const checked = self.expr_as(value, variable.type)
+                    self.emit("V{variable.id} = {self.combine(operator, old, checked, at)};")
+                    return
+                }
+                if let info = self.find_global(name) {
+                    if !info.decl.mutable {
+                        self.fail(target.at, "`{name}` can't be changed")
+                    }
+                    const type = info.type ?? word
+                    const place = "{load(type)}(globals, {info.id})"
+                    const checked = self.expr_as(value, type)
+                    self.emit("{place} = {self.combine(operator, place, checked, at)};")
+                    return
+                }
+                self.fail(target.at, "there is nothing called `{name}` here")
+            }
+            member(object, name, _) => {
+                const owner = self.expr(object, none)
+                const index = self.field_index(owner.type, name) ?? self.fail(target.at, "there is no field `{name}`")
+                const type = self.field_type(owner.type, index)
+                const checked = self.expr_as(value, type)
+                const place = "{load(type)}({owner.code}, {index})"
+                self.emit("{place} = {self.combine(operator, place, checked, at)};")
+            }
+            index(object, index) => {
+                const owner = self.expr(object, none)
+                match owner.type {
+                    array(type) => {
+                        const position = self.expr_as(index, word)
+                        const checked = self.expr_as(value, type)
+                        const found = self.unique("t")
+                        self.emit("I *{found} = item({owner.code}, {position.code}, {self.location(target.at)});")
+                        const place = "*({c_type(type)} *){found}"
+                        self.emit("{place} = {self.combine(operator, place, checked, at)};")
+                    }
+                    map(key_type, type) => {
+                        if operator != "" {
+                            self.fail(target.at, "this key might not be in the map yet")
+                        }
+                        const key = self.expr_as(index, key_type)
+                        const checked = self.expr_as(value, type)
+                        self.emit("zolt_map_set({owner.code}, {self.as_word(key)}, {self.as_word(checked)});")
+                    }
+                    _ => self.fail(target.at, "this can't be assigned to")
+                }
+            }
+            _ => self.fail(target.at, "this can't be assigned to")
+        }
+    }
+
+    fn combine(self, operator: string, old: string, value: Value, at: int) -> string {
+        if operator == "" {
+            return value.code
+        }
+        const is_number = value.type == word || value.type == real
+        if !is_number && !(value.type == text && operator == "+") {
+            self.fail(at, "`{operator}=` doesn't work on `{self.show(value.type)}`")
+        }
+        return self.arithmetic(operator, value.type, old, value.code, at)
+    }
+
+    // ----- Loops -----
+
+    fn loop_body(self, exit: string, body: fn()) {
+        const next = self.unique("next")
+        self.frame.loops.push(Loop { next, exit })
+        body()
+        self.frame.loops.pop()
+        self.emit("{next}:;")
+    }
+
+    fn while_loop(self, condition: ast.Condition, body: [ast.Stmt]) -> bool {
+        const exit = self.unique("exit")
+        self.emit("while (1) \{")
+        let is_endless = false
+        self.in_scope(() => {
+            match condition {
+                test(test) => {
+                    match test.kind {
+                        truth(true) => is_endless = true
+                        _ => self.emit("if (!{self.expr_as(test, truth).code}) goto {exit};")
+                    }
+                }
+                unwrap(name, subject) => {
+                    const value = self.expr(subject, none)
+                    self.unwrap_or_go(name, value, exit, subject.at)
+                }
+            }
+            self.loop_body(exit, () => {
+                self.block(body)
+            })
+        })
+        self.emit("\}")
+        self.emit("{exit}:;")
+        // An endless loop only finishes when something jumps to its end.
+        const jump = "goto {exit};"
+        return !is_endless || self.frame.code.contains(jump)
+    }
+
+    // `let name = value` in a condition: jumps away when there is no value.
+    fn unwrap_or_go(self, name: string, value: Value, target: string, at: int) {
+        match value.type {
+            optional(_) => self.emit("if (!{value.code}) goto {target};")
+            result(_) => self.emit("if (LI({value.code}, 0)) goto {target};")
+            _ => self.fail(at, "`let` needs an optional or a result here")
+        }
+        self.declare(name, self.unwrapped(value), true)
+    }
+
+    fn for_loop(self, first: string?, second: string, iterable: ast.Expr, body: [ast.Stmt]) {
+        const exit = self.unique("exit")
+        const run = () => self.loop_body(exit, () => {
+            self.block(body)
+        })
+        self.in_scope(() => {
+            match iterable.kind {
+                range(start, end, inclusive) => {
+                    const from = self.expr_as(start, word)
+                    const to = self.expr_as(end, word)
+                    const i = self.unique("i")
+                    const compare = if inclusive { "<=" } else { "<" }
+                    self.emit("for (I {i} = {from.code}; {i} {compare} {to.code}; {i}++) \{")
+                    self.declare(second, Value { code: i, type: word }, false)
+                    run()
+                    if inclusive {
+                        self.emit("if ({i} == {to.code}) break;")
+                    }
+                    self.emit("\}")
+                    return
+                }
+                _ => {}
+            }
+
+            let items = self.expr(iterable, none)
+            if items.type == text {
+                items = self.call_prelude("string_chars", [items])
+            }
+            match items.type {
+                array(type) => {
+                    const i = self.unique("i")
+                    self.emit("for (I {i} = 0; {i} < LI({items.code}, 0); {i}++) \{")
+                    self.declare(second, Value { code: "{load(type)}(LI({items.code}, 2), {i})", type }, false)
+                    if let name = first {
+                        self.declare(name, Value { code: i, type: word }, false)
+                    }
+                    run()
+                    self.emit("\}")
+                }
+                map(key_type, type) => {
+                    const i = self.unique("i")
+                    const start = "zolt_map_next({items.code}, 0)"
+                    self.emit("for (I {i} = {start}; {i} >= 0; {i} = zolt_map_next({items.code}, {i} + 1)) \{")
+                    const key = self.from_word("zolt_map_key_at({items.code}, {i})", key_type)
+                    self.declare(first ?? second, Value { code: key, type: key_type }, false)
+                    if first != none {
+                        const value = self.from_word("zolt_map_value_at({items.code}, {i})", type)
+                        self.declare(second, Value { code: value, type }, false)
+                    }
+                    run()
+                    self.emit("\}")
+                }
+                channel(_) => {
+                    self.emit("while (1) \{")
+                    const received = self.call_prelude("channel_recv", [items])
+                    self.unwrap_or_go(second, received, exit, iterable.at)
+                    run()
+                    self.emit("\}")
+                }
+                type => self.fail(iterable.at, "can't loop over a value of type `{self.show(type)}`")
+            }
+        })
+        self.emit("{exit}:;")
+    }
+
+    // ----- Tasks -----
+
+    // `spawn f(x)` works out the arguments now and runs the call later.
+    fn spawn_task(self, task: ast.Expr) {
+        self.in_scope(() => {
+            let body = [ast.Stmt { kind: ast.StmtKind.plain(task), at: task.at }]
+            match task.kind {
+                block(statements) => body = statements
+                call(callee, arguments) => {
+                    const target = match callee.kind {
+                        member(object, name, types) => {
+                            ast.Expr { kind: ast.ExprKind.member(self.hoist(object), name, types), at: callee.at }
+                        }
+                        _ => callee
+                    }
+                    const ready = arguments.map((argument) => self.hoist(argument))
+                    const call = ast.Expr { kind: ast.ExprKind.call(target, ready), at: task.at }
+                    body = [ast.Stmt { kind: ast.StmtKind.plain(call), at: task.at }]
+                }
+                _ => self.fail(task.at, "`spawn` needs a call or a block")
+            }
+            const closure = self.closure([], body, false, types.Type.function([], void), task.at)
+            self.call_prelude("start_task", [closure])
+        })
+    }
+
+    fn hoist(self, argument: ast.Expr) -> ast.Expr {
+        const is_literal = match argument.kind {
+            whole(_) | decimal(_) | truth(_) | nothing | list(_) | table(_) | closure(_, _, _) => true
+            _ => false
+        }
+        if is_literal || self.path(argument) != none {
+            return argument
+        }
+        const name = self.unique("spawn ")
+        self.declare(name, self.expr(argument, none), false)
+        return ast.Expr { kind: ast.ExprKind.name(name, []), at: argument.at }
+    }
+
+    // ----- Conversions -----
+
+    fn expr_as(self, expr: ast.Expr, type: types.Type) -> Value {
+        return self.convert(self.expr(expr, type), type, expr.at)
+    }
+
+    fn converts(self, from: types.Type, to: types.Type) -> bool {
+        if from == to || from == never {
+            return true
+        }
+        return match to {
+            float => from == word
+            optional(inner) => from == types.Type.nothing || self.converts(from, inner)
+            result(inner) => from == types.Type.failure || self.converts(from, inner)
+            _ => false
+        }
+    }
+
+    fn convert(self, value: Value, type: types.Type, at: int) -> Value {
+        if value.type == type {
+            return value
+        }
+        if !self.converts(value.type, type) {
+            self.fail(at, "expected `{self.show(type)}`, found `{self.show(value.type)}`")
+        }
+        if value.type == never || value.type == types.Type.nothing {
+            return Value { code: "0", type }
+        }
+        if value.type == types.Type.failure {
+            return Value { code: value.code, type }
+        }
+        return match type {
+            float => Value { code: "(F){value.code}", type }
+            optional(inner) => self.some_of(self.convert(value, inner, at))
+            result(inner) => self.ok_of(self.convert(value, inner, at))
+            _ => value
+        }
+    }
+
+    fn some_of(self, value: Value) -> Value {
+        const type = types.Type.optional(value.type)
+        if !self.program.is_boxed(value.type) {
+            return Value { code: value.code, type }
+        }
+        const box = self.allocate(1, self.program.is_pointer(value.type))
+        self.emit("{load(value.type)}({box}, 0) = {value.code};")
+        return Value { code: box, type }
+    }
+
+    fn ok_of(self, value: Value) -> Value {
+        const type = types.Type.result(value.type)
+        if value.type == void {
+            return Value { code: "(I)ok_nothing", type }
+        }
+        const object = self.allocate(2, self.program.is_pointer(value.type))
+        self.emit("{load(value.type)}({object}, 1) = {value.code};")
+        return Value { code: object, type }
+    }
+
+    // The value inside an optional or result that is known to have one.
+    fn unwrapped(self, value: Value) -> Value {
+        return match value.type {
+            optional(inner) if self.program.is_boxed(inner) => {
+                Value { code: "{load(inner)}({value.code}, 0)", type: inner }
+            }
+            optional(inner) => Value { code: value.code, type: inner }
+            result(inner) => Value { code: "{load(inner)}({value.code}, 1)", type: inner }
+            _ => value
+        }
+    }
+
+    fn common_type(self, left: types.Type, right: types.Type) -> types.Type? {
+        if self.converts(right, left) {
+            return left
+        }
+        if self.converts(left, right) {
+            return right
+        }
+        if left == types.Type.nothing {
+            return types.Type.optional(right)
+        }
+        if right == types.Type.nothing {
+            return types.Type.optional(left)
+        }
+        if left == types.Type.failure {
+            return types.Type.result(right)
+        }
+        if right == types.Type.failure {
+            return types.Type.result(left)
+        }
+        return match left {
+            optional(inner) => some(types.Type.optional(try self.common_type(inner, right)))
+            _ => match right {
+                optional(inner) => some(types.Type.optional(try self.common_type(left, inner)))
+                _ => none
+            }
+        }
+    }
+
+    fn require_known(self, type: types.Type, at: int) {
+        if !types.is_complete(type) || type == void || type == never {
+            self.fail(at, "it isn't clear what type this has")
+        }
+    }
+
+    // ----- Branches -----
+
+    // Compiles a block for its value, which is its last expression.
+    fn block_value(self, body: [ast.Stmt], hint: types.Type?, wants_value: bool) -> Value {
+        return self.scoped(() => {
+            if wants_value && body.len() > 0 {
+                match body[body.len() - 1].kind {
+                    plain(last) => {
+                        const finishes = self.statements(body[0..body.len() - 1])
+                        const value = self.expr(last, hint)
+                        return if finishes { value } else { Value { code: "0", type: never } }
+                    }
+                    _ => {}
+                }
+            }
+            return Value { code: "0", type: if self.statements(body) { void } else { never } }
+        })
+    }
+
+    fn run_branch(self, action: fn() -> Value) -> Branch {
+        let value = Value { code: "0", type: void }
+        const code = self.collect(() => value = action())
+        return Branch { code, value }
+    }
+
+    // Gives all branches one type and has each of them store its value in the
+    // same variable. That variable is created with `before`.
+    fn join(self, branches: [Branch], hint: types.Type?, wants_value: bool, at: int) -> Value {
+        if branches.all((branch) => branch.value.type == never) {
+            return Value { code: "0", type: never }
+        }
+        if !wants_value {
+            return Value { code: "0", type: void }
+        }
+        let target = never
+        for branch in branches {
+            const joined = self.common_type(target, branch.value.type)
+            if joined == none && hint == none {
+                self.fail(at, "the branches have different types")
+            }
+            target = joined ?? target
+        }
+        if let type = hint {
+            if types.is_complete(type) && type != void {
+                target = type
+            }
+        }
+        if target == void {
+            return Value { code: "0", type: void }
+        }
+        const name = self.unique("t")
+        self.emit("{c_type(target)} {name} = 0;")
+        for branch in branches {
+            if branch.value.type == never {
+                continue
+            }
+            branch.code.extend(self.collect(() => {
+                self.emit("{name} = {self.convert(branch.value, target, at).code};")
+            }))
+        }
+        return Value { code: name, type: target }
+    }
+
+    fn branch(
+        self,
+        condition: ast.Condition,
+        then_body: [ast.Stmt],
+        else_body: [ast.Stmt]?,
+        hint: types.Type?,
+        wants_value: bool,
+    ) -> Value {
+        const wants = wants_value && else_body != none
+        const otherwise = self.unique("else")
+        const end = self.unique("end")
+        let at = 0
+        const yes = self.run_branch(() => self.scoped(() => {
+            match condition {
+                test(test) => {
+                    at = test.at
+                    self.emit("if (!{self.expr_as(test, truth).code}) goto {otherwise};")
+                }
+                unwrap(name, subject) => {
+                    at = subject.at
+                    self.unwrap_or_go(name, self.expr(subject, none), otherwise, subject.at)
+                }
+            }
+            return self.block_value(then_body, hint, wants)
+        }))
+        const no = self.run_branch(() => match else_body {
+            some(body) => self.block_value(body, hint, wants)
+            none => Value { code: "0", type: void }
+        })
+        const value = self.join([yes, no], hint, wants, at)
+        self.emit("\{")
+        self.frame.code.extend(yes.code)
+        self.emit("goto {end};")
+        self.emit("\}")
+        self.emit("{otherwise}:;")
+        self.emit("\{")
+        self.frame.code.extend(no.code)
+        self.emit("\}")
+        self.emit("{end}:;")
+        return value
+    }
+
+    // ----- Matching -----
+
+    fn choose(self, subject: ast.Expr, arms: [ast.Arm], hint: types.Type?, wants_value: bool, at: int) -> Value {
+        const checked = self.expr(subject, none)
+        self.require_known(checked.type, subject.at)
+        const value = self.keep(checked.code, checked.type)
+        const end = self.unique("end")
+        const labels: [string] = []
+        const branches = arms.map((arm) => {
+            const next = self.unique("arm")
+            labels.push(next)
+            return self.run_branch(() => self.scoped(() => {
+                self.pattern(arm.pattern, value, next, arm.at)
+                if let guard = arm.guard {
+                    self.emit("if (!{self.expr_as(guard, truth).code}) goto {next};")
+                }
+                return self.block_value(arm.body, hint, wants_value)
+            }))
+        })
+        const covering = arms.filter((arm) => arm.guard == none).map((arm) => [arm.pattern])
+        if let missing = self.find_missing(covering, [value.type]) {
+            self.fail(at, "this match doesn't handle `{missing[0]}`")
+        }
+        const result = self.join(branches, hint, wants_value, at)
+        for i, branch in branches {
+            self.emit("\{")
+            self.frame.code.extend(branch.code)
+            self.emit("goto {end};")
+            self.emit("\}")
+            self.emit("{labels[i]}:;")
+        }
+        self.emit("__builtin_unreachable();")
+        self.emit("{end}:;")
+        return result
+    }
+
+    // Tests a pattern, jumping to `fail` if it doesn't match.
+    fn pattern(self, pattern: ast.Pattern, value: Value, fail: string, at: int) {
+        const wrong = () => self.fail(at, "this pattern doesn't fit `{self.show(value.type)}`")
+        match pattern {
+            any => {}
+            bind(name) => {
+                if let index = self.variant_index(value.type, name) {
+                    self.variant_pattern(index, [], value, fail, at)
+                    return
+                }
+                self.declare(name, value, true)
+            }
+            whole(number) => {
+                if value.type != word {
+                    wrong()
+                }
+                self.emit("if ({value.code} != {c_int(number)}) goto {fail};")
+            }
+            truth(expected) => {
+                if value.type != truth {
+                    wrong()
+                }
+                self.emit("if ({value.code} != {int(expected)}) goto {fail};")
+            }
+            text(expected) => {
+                if value.type != text {
+                    wrong()
+                }
+                self.emit("if (!zolt_string_equal({value.code}, {self.string(expected)})) goto {fail};")
+            }
+            nothing => {
+                match value.type {
+                    optional(_) => {}
+                    _ => wrong()
+                }
+                self.emit("if ({value.code}) goto {fail};")
+            }
+            either(options) => {
+                const matched = self.unique("matched")
+                for option in options {
+                    const next = self.unique("option")
+                    self.pattern(option, value, next, at)
+                    self.emit("goto {matched};")
+                    self.emit("{next}:;")
+                }
+                self.emit("goto {fail};")
+                self.emit("{matched}:;")
+            }
+            variant(name, fields) => {
+                match value.type {
+                    optional(_) if name == "some" => {
+                        self.emit("if (!{value.code}) goto {fail};")
+                        self.pattern(fields[0], self.unwrapped(value), fail, at)
+                    }
+                    result(_) if name == "ok" => {
+                        self.emit("if (LI({value.code}, 0)) goto {fail};")
+                        if fields.len() > 0 {
+                            self.pattern(fields[0], self.unwrapped(value), fail, at)
+                        }
+                    }
+                    result(_) if name == "err" || name == "error" => {
+                        self.emit("if (!LI({value.code}, 0)) goto {fail};")
+                        self.pattern(fields[0], Value { code: "LI({value.code}, 1)", type: text }, fail, at)
+                    }
+                    _ => {
+                        const index = self.variant_index(value.type, name) ?? self.fail(at, "there is no variant `{name}`")
+                        self.variant_pattern(index, fields, value, fail, at)
+                    }
+                }
+            }
+        }
+    }
+
+    fn variant_index(self, type: types.Type, name: string) -> int? {
+        return match type {
+            named(id, _) => self.program.types[id].find_variant(name)
+            _ => none
+        }
+    }
+
+    fn variant_pattern(self, index: int, fields: [ast.Pattern], value: Value, fail: string, at: int) {
+        match value.type {
+            named(id, arguments) => {
+                const types = self.program.variant_types(id, arguments, index)
+                if types.len() != fields.len() {
+                    self.fail(at, "this variant carries {types.len()} values")
+                }
+                const tag = if self.program.is_pointer(value.type) { "LI({value.code}, 0)" } else { value.code }
+                self.emit("if ({tag} != {index}) goto {fail};")
+                for i, field in fields {
+                    const type = types[i]
+                    self.pattern(field, Value { code: "{load(type)}({value.code}, {i + 1})", type }, fail, at)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ----- Finding missing cases -----
+
+    // Every shape a type can have: its name and the types inside. Nothing if
+    // there are too many to list.
+    fn shapes(self, type: types.Type) -> {string: [types.Type]}? {
+        return match type {
+            bool => some({"true": [], "false": []})
+            optional(inner) => some({"some": [inner], "none": []})
+            result(inner) => some({"ok": [inner], "err": [text]})
+            named(id, arguments) if self.program.types[id].is_enum => {
+                let shapes: {string: [types.Type]} = {}
+                for i, variant in self.program.types[id].decl.variants {
+                    shapes[variant.name] = self.program.variant_types(id, arguments, i)
+                }
+                some(shapes)
+            }
+            _ => none
+        }
+    }
+
+    fn is_catch_all(self, pattern: ast.Pattern, type: types.Type) -> bool {
+        return match pattern {
+            any => true
+            bind(name) => self.variant_index(type, name) == none
+            _ => false
+        }
+    }
+
+    // The inner patterns, if a pattern can match a value of this shape.
+    fn fields_for(self, pattern: ast.Pattern, type: types.Type, shape: string, count: int) -> [ast.Pattern]? {
+        if self.is_catch_all(pattern, type) {
+            let fields: [ast.Pattern] = []
+            for _ in 0..count {
+                fields.push(ast.Pattern.any)
+            }
+            return fields
+        }
+        return match pattern {
+            truth(value) if str(value) == shape => some([])
+            nothing if shape == "none" => some([])
+            bind(name) if name == shape => some([])
+            variant(name, fields) if name == shape || (name == "error" && shape == "err") => {
+                // `ok()` stands for `ok(_)`.
+                if fields.len() < count { some([ast.Pattern.any]) } else { some(fields) }
+            }
+            _ => none
+        }
+    }
+
+    // Looks for a combination of values that no row matches.
+    fn find_missing(self, rows: [[ast.Pattern]], wanted: [types.Type]) -> [string]? {
+        if wanted.len() == 0 {
+            return if rows.len() == 0 { some([]) } else { none }
+        }
+        const type = wanted[0]
+        const rest = wanted[1..wanted.len()]
+        let expanded: [[ast.Pattern]] = []
+        for row in rows {
+            split_options(row, expanded)
+        }
+        const open = expanded.filter((row) => self.is_catch_all(row[0], type))
+        const shapes = self.shapes(type) ?? {}
+        if shapes.len() == 0 || (expanded.len() > 0 && open.len() == expanded.len()) {
+            const missing = try self.find_missing(open.map((row) => row[1..row.len()]), rest)
+            return ["_"].concat(missing)
+        }
+        for shape, inner in shapes {
+            let narrowed: [[ast.Pattern]] = []
+            for row in expanded {
+                if let fields = self.fields_for(row[0], type, shape, inner.len()) {
+                    narrowed.push(fields.concat(row[1..row.len()]))
+                }
+            }
+            if let missing = self.find_missing(narrowed, inner.concat(rest)) {
+                const count = inner.len()
+                const shown = if count == 0 { shape } else { "{shape}({missing[0..count].join(", ")})" }
+                return [shown].concat(missing[count..missing.len()])
+            }
+        }
+        return none
+    }
+
+    // ----- Expressions -----
+
+    fn expr(self, expr: ast.Expr, wanted: types.Type?) -> Value {
+        const at = expr.at
+        const hint = match wanted {
+            some(param(_)) => none
+            _ => wanted
+        }
+        return match expr.kind {
+            whole(value) => Value { code: c_int(value), type: word }
+            decimal(value) => Value { code: c_float(value), type: real }
+            truth(value) => Value { code: str(int(value)), type: truth }
+            text(parts) => self.text(parts)
+            nothing => Value { code: "0", type: types.Type.nothing }
+            name(name, arguments) => self.name(name, arguments, hint, at)
+            list(items) => self.list(items, hint, at)
+            table(entries) => self.table(entries, hint, at)
+            make(type, fields) => self.make(type, fields, hint, at)
+            member(object, name, arguments) => self.member(object, name, arguments, hint, at)
+            index(object, index) => self.index(object, index, at)
+            call(callee, arguments) => self.call(callee, arguments, hint, at)
+            unary(operator, operand) => self.unary(operator, operand, at)
+            binary(operator, left, right) => self.binary(operator, left, right, hint, at)
+            range(_, _, _) => self.fail(at, "a range can't be used here")
+            attempt(inner) => self.attempt(inner, hint, at)
+            branch(condition, then_body, else_body) => self.branch(condition, then_body, else_body, hint, true)
+            choose(subject, arms) => self.choose(subject, arms, hint, true, at)
+            closure(params, body, is_expr) => self.closure(params, body, is_expr, hint, at)
+            block(body) => self.block_value(body, hint, true)
+        }
+    }
+
+    fn text(self, parts: [ast.TextPart]) -> Value {
+        if parts.len() == 1 {
+            match parts[0] {
+                plain(contents) => return Value { code: self.string(contents), type: text }
+                _ => {}
+            }
+        }
+        return self.build(parts.map((part) => match part {
+            plain(contents) => Value { code: self.string(contents), type: text }
+            code(expr) => self.printable(expr)
+        }))
+    }
+
+    fn printable(self, expr: ast.Expr) -> Value {
+        const value = self.expr(expr, none)
+        return match value.type {
+            nothing => Value { code: self.string("none"), type: text }
+            failure => Value { code: value.code, type: types.Type.result(void) }
+            void => self.fail(expr.at, "this doesn't produce a value")
+            _ => value
+        }
+    }
+
+    // Collects values in the runtime's text buffer.
+    fn append(self, values: [Value]) {
+        for value in values {
+            if value.type == text {
+                self.emit("zolt_build_string({value.code});")
+            } else {
+                self.emit("zolt_build_value({self.as_word(value)}, {self.descriptor(value.type)});")
+            }
+        }
+    }
+
+    fn build(self, values: [Value]) -> Value {
+        self.append(values)
+        return self.keep("zolt_build_finish()", text)
+    }
+
+    fn find_global(self, name: string) -> program.GlobalInfo? {
+        return self.program.modules[self.frame.module].globals[name]
+    }
+
+    fn global(self, info: program.GlobalInfo, at: int) -> Value {
+        const type = info.type ?? self.fail(at, "`{info.name}` is used before it has a value")
+        const value = self.keep("{load(type)}(globals, {info.id})", type)
+        const can_be_empty = match type {
+            optional(_) => true
+            _ => !self.program.is_pointer(type)
+        }
+        if !can_be_empty {
+            const message = self.string("the global `{info.name}` was used before it had a value")
+            self.emit("if (!{value.code}) zolt_fail({message});")
+        }
+        return value
+    }
+
+    fn find_function(self, name: string) -> program.FunctionInfo? {
+        if let info = self.program.modules[self.frame.module].functions[name] {
+            return info
+        }
+        return self.program.modules[0].functions[name]
+    }
+
+    fn name(self, name: string, arguments: [ast.TypeExpr], hint: types.Type?, at: int) -> Value {
+        if let variable = self.lookup(name) {
+            // Constants can't change, so there is no need for a copy.
+            if variable.mutable {
+                return self.keep("V{variable.id}", variable.type)
+            }
+            return Value { code: "V{variable.id}", type: variable.type }
+        }
+        if let info = self.find_global(name) {
+            return self.global(info, at)
+        }
+        if let info = self.find_function(name) {
+            return self.function_value(info, arguments, hint, at)
+        }
+        self.fail(at, "there is nothing called `{name}` here")
+    }
+
+    // A named function as a value: a closure that ignores its own object.
+    fn function_value(
+        self,
+        info: program.FunctionInfo,
+        arguments: [ast.TypeExpr],
+        hint: types.Type?,
+        at: int,
+    ) -> Value {
+        const bindings = self.explicit(info.decl.type_params, arguments, at)
+        const declared = types.Type.function(info.params, info.result)
+        if let type = hint {
+            types.bind(declared, type, bindings)
+        }
+        const resolved = info.type_params.map((name) => {
+            return bindings[name] ?? self.fail(at, "it isn't clear what `{name}` is for `{info.name}`")
+        })
+        const target = self.instance(info, resolved)
+        const type = types.substitute(declared, bindings)
+        const known = self.function_values[target]
+        if let name = known {
+            return Value { code: "(I){name}", type }
+        }
+        const params = info.params.map((type) => c_type(types.substitute(type, bindings)))
+        const listed = ["I closure"].concat(params)
+        const passed: [string] = []
+        for i in 0..params.len() {
+            listed[i + 1] = "{params[i]} a{i}"
+            passed.push("a{i}")
+        }
+        const result = types.substitute(info.result, bindings)
+        const returned = if result == void { "void" } else { c_type(result) }
+        const adapter = self.unique("a")
+        const header = "static {returned} {adapter}({listed.join(", ")})"
+        const start = if result == void { "" } else { "return " }
+        self.prototypes.push("{header};")
+        self.functions.push("{header} \{ {start}{target}({passed.join(", ")}); \}")
+        const name = self.unique("c")
+        self.function_values[target] = name
+        self.data.push("static I {name}[1] = \{(I){adapter}\};")
+        return Value { code: "(I){name}", type }
+    }
+
+    // Converts items to the type they have in common.
+    fn unify(self, items: [Value], hint: types.Type?, at: int) -> [Value] {
+        let type = never
+        for item in items {
+            type = self.common_type(type, item.type) ?? self.fail(at, "these items have different types")
+        }
+        if let wanted = hint {
+            if types.is_complete(wanted) {
+                type = wanted
+            }
+        }
+        self.require_known(type, at)
+        return items.map((item) => self.convert(item, type, at))
+    }
+
+    fn list(self, items: [ast.Expr], hint: types.Type?, at: int) -> Value {
+        const item_hint = match types.unwrap_hint(hint) {
+            some(array(item)) => some(item)
+            _ => none
+        }
+        if items.len() == 0 {
+            const item = item_hint ?? self.fail(at, "it isn't clear what this empty array will hold")
+            // `attempt` keeps the result of a function that has none in a list.
+            if item != void {
+                self.require_known(item, at)
+            }
+            const scan = int(self.program.is_pointer(item))
+            return self.keep("zolt_array_new(0, {scan})", types.Type.array(item))
+        }
+        const values = self.unify(items.map((item) => self.expr(item, item_hint)), item_hint, at)
+        const type = values[0].type
+        const scan = int(self.program.is_pointer(type))
+        const array = self.keep("zolt_array_new({values.len()}, {scan})", types.Type.array(type))
+        for i, value in values {
+            self.emit("{load(type)}(LI({array.code}, 2), {i}) = {value.code};")
+        }
+        self.emit("LI({array.code}, 0) = {values.len()};")
+        return array
+    }
+
+    fn table(self, entries: [ast.Entry], hint: types.Type?, at: int) -> Value {
+        let key_hint: types.Type? = none
+        let value_hint: types.Type? = none
+        match types.unwrap_hint(hint) {
+            some(map(key, value)) => {
+                key_hint = key
+                value_hint = value
+            }
+            _ => {}
+        }
+        if entries.len() == 0 {
+            const key = key_hint ?? self.fail(at, "it isn't clear what this empty map will hold")
+            const value = value_hint ?? key
+            self.require_known(key, at)
+            self.require_known(value, at)
+            return self.keep("zolt_map_new({self.descriptor(key)})", types.Type.map(key, value))
+        }
+        let keys: [Value] = []
+        let values: [Value] = []
+        for entry in entries {
+            keys.push(self.expr(entry.key, key_hint))
+            values.push(self.expr(entry.value, value_hint))
+        }
+        keys = self.unify(keys, key_hint, at)
+        values = self.unify(values, value_hint, at)
+        const type = types.Type.map(keys[0].type, values[0].type)
+        const map = self.keep("zolt_map_new({self.descriptor(keys[0].type)})", type)
+        for i, key in keys {
+            self.emit("zolt_map_set({map.code}, {self.as_word(key)}, {self.as_word(values[i])});")
+        }
+        return map
+    }
+
+    fn make(self, type: ast.TypeExpr, fields: [ast.FieldValue], hint: types.Type?, at: int) -> Value {
+        let qualifier = ""
+        let name = ""
+        let written: [ast.TypeExpr] = []
+        match type.kind {
+            named(module, type_name, arguments) => {
+                qualifier = module
+                name = type_name
+                written = arguments
+            }
+            _ => {}
+        }
+        const id = self.program.find_type(self.frame.module, qualifier, name)
+        if id < 0 {
+            self.fail(at, "there is no type called `{name}`")
+        }
+        const info = self.program.types[id]
+        const positions = fields.map((field) => {
+            return info.find_field(field.name) ?? self.fail(field.at, "`{name}` has no field called `{field.name}`")
+        })
+        const result = types.Type.named(id, types.params_to_types(info.params))
+        const inferred = self.infer(
+            name,
+            info.params,
+            self.explicit(info.params, written, at),
+            positions.map((position) => info.fields[position]),
+            fields.map((field) => field.value),
+            result,
+            hint,
+            at,
+        )
+        const values: [string] = []
+        let scan = false
+        for i, declared in info.fields {
+            const field_type = types.substitute(declared, inferred.bindings)
+            scan = scan || self.program.is_pointer(field_type)
+            if let given = positions.index_of(i) {
+                values.push(inferred.values[given].code)
+            } else if let default = info.decl.fields[i].default {
+                values.push(self.in_module(info.module, () => self.expr_as(default, field_type)).code)
+            } else {
+                match field_type {
+                    optional(_) => values.push("0")
+                    _ => self.fail(at, "`{name}` also needs `{info.decl.fields[i].name}`")
+                }
+            }
+        }
+        const object = self.allocate(values.len(), scan)
+        for i, value in values {
+            const field_type = types.substitute(info.fields[i], inferred.bindings)
+            self.emit("{load(field_type)}({object}, {i}) = {value};")
+        }
+        return Value { code: object, type: types.substitute(result, inferred.bindings) }
+    }
+
+    // Compiles something from another module, hiding the variables here.
+    fn in_module(self, module: int, action: fn() -> Value) -> Value {
+        const saved_module = self.frame.module
+        const saved_scopes = self.frame.scopes
+        self.frame.module = module
+        self.frame.scopes = [[]]
+        const value = action()
+        self.frame.module = saved_module
+        self.frame.scopes = saved_scopes
+        return value
+    }
+
+    // ----- Fields and indexing -----
+
+    fn path(self, expr: ast.Expr) -> Path? {
+        const module = self.program.modules[self.frame.module]
+        return match expr.kind {
+            name(name, arguments) => {
+                if self.is_variable(name) {
+                    return none
+                }
+                if let id = module.types[name] {
+                    return Path.type(id, arguments)
+                }
+                match module.imports[name] {
+                    some(id) => some(Path.module(id))
+                    none => none
+                }
+            }
+            member(object, name, arguments) => match self.path(object) {
+                some(module(id)) => {
+                    const found = try self.program.modules[id].types[name]
+                    some(Path.type(found, arguments))
+                }
+                _ => none
+            }
+            _ => none
+        }
+    }
+
+    fn field_index(self, type: types.Type, name: string) -> int? {
+        return match type {
+            named(id, _) => self.program.types[id].find_field(name)
+            _ => none
+        }
+    }
+
+    fn field_type(self, type: types.Type, index: int) -> types.Type {
+        return match type {
+            named(id, arguments) => self.program.field_types(id, arguments)[index]
+            _ => word
+        }
+    }
+
+    fn member(self, object: ast.Expr, name: string, arguments: [ast.TypeExpr], hint: types.Type?, at: int) -> Value {
+        match self.path(object) {
+            some(module(id)) => {
+                const module = self.program.modules[id]
+                if let info = module.globals[name] {
+                    return self.global(info, at)
+                }
+                if let info = module.functions[name] {
+                    return self.function_value(info, arguments, hint, at)
+                }
+                self.fail(at, "this module has nothing called `{name}`")
+            }
+            some(type(id, written)) => {
+                const index = self.program.types[id].find_variant(name) ?? self.fail(at, "there is no variant `{name}`")
+                return self.variant(id, index, written, [], hint, at)
+            }
+            none => {}
+        }
+        const owner = self.expr(object, none)
+        const index = self.field_index(owner.type, name)
+            ?? self.fail(at, "`{self.show(owner.type)}` has no field called `{name}`")
+        const type = self.field_type(owner.type, index)
+        return self.keep("{load(type)}({owner.code}, {index})", type)
+    }
+
+    fn index(self, object: ast.Expr, index: ast.Expr, at: int) -> Value {
+        const owner = self.expr(object, none)
+        match index.kind {
+            range(start, end, inclusive) => {
+                const from = self.expr_as(start, word)
+                const to = self.expr_as(end, word)
+                const stop = if inclusive { "{to.code} + 1" } else { to.code }
+                const function = if owner.type == text { "zolt_string_slice" } else { "zolt_array_slice" }
+                self.extern_function(function, [owner.type, word, word], owner.type)
+                return self.keep("{function}({owner.code}, {from.code}, {stop})", owner.type)
+            }
+            _ => {}
+        }
+        return match owner.type {
+            array(type) => {
+                const position = self.expr_as(index, word)
+                const place = "item({owner.code}, {position.code}, {self.location(at)})"
+                self.keep("*({c_type(type)} *){place}", type)
+            }
+            map(key_type, type) => {
+                const key = self.expr_as(index, key_type)
+                const position = self.keep("zolt_map_find({owner.code}, {self.as_word(key)})", word)
+                const result = self.unique("t")
+                self.emit("I {result} = 0;")
+                self.emit("if ({position.code} >= 0) \{")
+                const found = self.from_word("zolt_map_value_at({owner.code}, {position.code})", type)
+                self.emit("{result} = {self.some_of(self.keep(found, type)).code};")
+                self.emit("\}")
+                Value { code: result, type: types.Type.optional(type) }
+            }
+            _ => self.fail(at, "can't index a value of type `{self.show(owner.type)}`")
+        }
+    }
+
+    // ----- Operators -----
+
+    fn unary(self, operator: string, operand: ast.Expr, at: int) -> Value {
+        if operator == "!" {
+            return Value { code: "(!{self.expr_as(operand, truth).code})", type: truth }
+        }
+        const value = self.expr(operand, none)
+        const fits = value.type == word || (value.type == real && operator == "-")
+        if !fits {
+            self.fail(at, "`{operator}` doesn't work on `{self.show(value.type)}`")
+        }
+        return self.keep("{operator}({value.code})", value.type)
+    }
+
+    fn arithmetic(self, operator: string, type: types.Type, left: string, right: string, at: int) -> string {
+        if type == text {
+            return "zolt_string_concat({left}, {right})"
+        }
+        if type == real {
+            return if operator == "%" { "zolt_float_mod({left}, {right})" } else { "({left} {operator} {right})" }
+        }
+        return match operator {
+            "/" => "divide({left}, {right}, {self.location(at)})"
+            "%" => "remainder_of({left}, {right}, {self.location(at)})"
+            "<<" | ">>" => "({left} {operator} ({right} & 63))"
+            _ => "({left} {operator} {right})"
+        }
+    }
+
+    fn equal(self, left: Value, right: Value) -> string {
+        const type = left.type
+        const is_simple = match type {
+            function(_, _) | channel(_) => true
+            _ => !self.program.is_pointer(type)
+        }
+        if is_simple {
+            return "({left.code} == {right.code})"
+        }
+        if type == text {
+            return "zolt_string_equal({left.code}, {right.code})"
+        }
+        return "zolt_equal({left.code}, {right.code}, {self.descriptor(type)})"
+    }
+
+    fn binary(self, operator: string, left: ast.Expr, right: ast.Expr, hint: types.Type?, at: int) -> Value {
+        if operator == "&&" || operator == "||" {
+            const result = self.unique("t")
+            self.emit("I {result} = {self.expr_as(left, truth).code};")
+            self.emit("if ({if operator == "&&" { "" } else { "!" }}{result}) \{")
+            self.emit("{result} = {self.expr_as(right, truth).code};")
+            self.emit("\}")
+            return Value { code: result, type: truth }
+        }
+        if operator == "??" {
+            return self.default(left, right, hint, at)
+        }
+        if operator == "==" || operator == "!=" {
+            const first = self.expr(left, none)
+            const first_hint = if types.is_complete(first.type) { some(first.type) } else { none }
+            const second = self.expr(right, first_hint)
+            const type = self.common_type(first.type, second.type)
+                ?? self.fail(at, "`{self.show(first.type)}` and `{self.show(second.type)}` can't be compared")
+            self.require_known(type, at)
+            const code = self.equal(self.convert(first, type, at), self.convert(second, type, at))
+            return self.keep(if operator == "==" { code } else { "!{code}" }, truth)
+        }
+
+        const first = self.expr(left, none)
+        const second = self.expr(right, none)
+        const type = self.common_type(first.type, second.type) ?? void
+        const is_comparison = ["<", "<=", ">", ">="].contains(operator)
+        const is_bitwise = ["&", "|", "^", "<<", ">>"].contains(operator)
+        const fits = if type == text {
+            is_comparison || operator == "+"
+        } else {
+            type == word || (type == real && !is_bitwise)
+        }
+        if !fits {
+            self.fail(at, "`{operator}` doesn't work on `{self.show(first.type)}` and `{self.show(second.type)}`")
+        }
+        const a = self.convert(first, type, at).code
+        const b = self.convert(second, type, at).code
+        if is_comparison && type == text {
+            return self.keep("(zolt_string_compare({a}, {b}) {operator} 0)", truth)
+        }
+        if is_comparison {
+            return self.keep("({a} {operator} {b})", truth)
+        }
+        return self.keep(self.arithmetic(operator, type, a, b, at), type)
+    }
+
+    // `value ?? fallback`
+    fn default(self, left: ast.Expr, right: ast.Expr, hint: types.Type?, at: int) -> Value {
+        const value = self.expr(left, hint)
+        const inner = self.unwrapped(value)
+        const is_missing = match value.type {
+            optional(_) => "!{value.code}"
+            result(_) => "LI({value.code}, 0)"
+            _ => self.fail(at, "this always has a value, so `??` isn't needed")
+        }
+        const no = self.run_branch(() => self.expr(right, inner.type))
+        const yes = Branch { code: [], value: inner }
+        const joined = if no.value.type == never { inner.type } else {
+            self.common_type(inner.type, no.value.type) ?? self.fail(at, "the fallback has a different type")
+        }
+        const result = self.join([yes, no], joined, true, at)
+        self.emit("if ({is_missing}) \{")
+        self.frame.code.extend(no.code)
+        self.emit("\} else \{")
+        self.frame.code.extend(yes.code)
+        self.emit("\}")
+        return result
+    }
+
+    fn attempt(self, inner: ast.Expr, hint: types.Type?, at: int) -> Value {
+        const value = self.expr(inner, hint)
+        const passes_on = match value.type {
+            result(_) => match self.frame.result {
+                some(result(_)) => true
+                _ => false
+            }
+            optional(_) => match self.frame.result {
+                some(optional(_)) => true
+                _ => false
+            }
+            _ => false
+        }
+        if !passes_on {
+            self.fail(at, "`try` can't be used here")
+        }
+        const failed = match value.type {
+            result(_) => "LI({value.code}, 0)"
+            _ => "!{value.code}"
+        }
+        self.emit("if ({failed}) return {value.code};")
+        const unwrapped = self.unwrapped(value)
+        return if unwrapped.type == void { unwrapped } else { self.keep(unwrapped.code, unwrapped.type) }
+    }
+
+    // ----- Closures -----
+
+    fn closure(self, params: [ast.Param], body: [ast.Stmt], is_expr: bool, hint: types.Type?, at: int) -> Value {
+        let param_hints: [types.Type] = []
+        let result: types.Type? = none
+        match types.unwrap_hint(hint) {
+            some(function(inputs, output)) => {
+                param_hints = inputs
+                if types.is_complete(output) {
+                    result = output
+                }
+            }
+            _ => {}
+        }
+        const param_types: [types.Type] = []
+        for i, param in params {
+            if let type = param.type {
+                param_types.push(self.resolve(type))
+            } else {
+                const type = param_hints.get(i) ?? self.fail(at, "it isn't clear what type `{param.name}` has")
+                self.require_known(type, at)
+                param_types.push(type)
+            }
+        }
+
+        const outer = self.frame
+        self.frame = Frame { module: outer.module, bindings: outer.bindings, result, parent: outer }
+        const variables: [Variable] = []
+        for i, param in params {
+            const variable = self.new_variable(param.name, param_types[i], true)
+            self.add_to_scope(variable)
+            variables.push(variable)
+        }
+        self.closure_body(body, is_expr, at)
+        const inner = self.frame
+        const output = inner.result ?? void
+        const name = self.unique("f")
+        self.finish(name, variables, output, inner.code)
+        self.frame = outer
+
+        const object = self.allocate(inner.captures.len() + 1, true)
+        self.emit("LI({object}, 0) = (I){name};")
+        for i, capture in inner.captures {
+            self.emit("CAPTURE{capture.outer.id}({object}, {i + 1});")
+        }
+        return Value { code: object, type: types.Type.function(param_types, output) }
+    }
+
+    fn closure_body(self, body: [ast.Stmt], is_expr: bool, at: int) {
+        const single: ast.Expr? = match body.first() {
+            some(statement) if is_expr => match statement.kind {
+                plain(expr) => some(expr)
+                _ => none
+            }
+            _ => none
+        }
+        if let expr = single {
+            match self.frame.result {
+                some(void) => {
+                    self.expr(expr, none)
+                }
+                some(type) => self.emit("return {self.expr_as(expr, type).code};")
+                none => {
+                    const value = self.expr(expr, none)
+                    if value.type == void || value.type == never {
+                        self.frame.result = void
+                        return
+                    }
+                    self.require_known(value.type, expr.at)
+                    self.frame.result = value.type
+                    self.emit("return {value.code};")
+                }
+            }
+            return
+        }
+        if self.block(body) {
+            self.end_of_function(self.frame.result ?? void, at)
+        }
+    }
+
+    // ----- Calls -----
+
+    fn call(self, callee: ast.Expr, arguments: [ast.Expr], hint: types.Type?, at: int) -> Value {
+        match callee.kind {
+            name(name, written) if !self.is_variable(name) && self.find_global(name) == none => {
+                if let info = self.find_function(name) {
+                    const bindings = self.explicit(info.decl.type_params, written, at)
+                    return self.call_function(info, bindings, none, arguments, hint, at)
+                }
+                return self.built_in(name, written, arguments, hint, at)
+            }
+            member(object, name, written) => {
+                match self.path(object) {
+                    some(module(id)) => {
+                        if let info = self.program.modules[id].functions[name] {
+                            const bindings = self.explicit(info.decl.type_params, written, at)
+                            return self.call_function(info, bindings, none, arguments, hint, at)
+                        }
+                    }
+                    some(type(id, type_arguments)) => {
+                        const info = self.program.types[id]
+                        if let index = info.find_variant(name) {
+                            return self.variant(id, index, type_arguments, arguments, hint, at)
+                        }
+                        const method = info.methods[name] ?? self.fail(at, "there is nothing called `{name}`")
+                        const bindings = self.explicit(info.params, type_arguments, at)
+                        for param, type in self.explicit(method.decl.type_params, written, at) {
+                            bindings[param] = type
+                        }
+                        return self.call_function(method, bindings, none, arguments, hint, at)
+                    }
+                    none => return self.call_method(object, name, written, arguments, hint, callee.at)
+                }
+            }
+            _ => {}
+        }
+        return self.call_value(self.expr(callee, none), arguments, at)
+    }
+
+    fn call_value(self, function: Value, arguments: [ast.Expr], at: int) -> Value {
+        match function.type {
+            function(params, returned) => {
+                if params.len() != arguments.len() {
+                    self.fail(at, "this function takes {params.len()} arguments")
+                }
+                const passed = [function.code]
+                const inputs = ["I"]
+                for i, type in params {
+                    passed.push(self.expr_as(arguments[i], type).code)
+                    inputs.push(c_type(type))
+                }
+                const output = if returned == void { "void" } else { c_type(returned) }
+                const code = "(({output} (*)({inputs.join(", ")}))LI({function.code}, 0))({passed.join(", ")})"
+                return self.finish_call(code, returned)
+            }
+            type => self.fail(at, "a value of type `{self.show(type)}` can't be called")
+        }
+    }
+
+    fn finish_call(self, code: string, type: types.Type) -> Value {
+        if type == void {
+            self.emit("{code};")
+            return Value { code: "0", type }
+        }
+        if type == never {
+            self.emit("{code};")
+            self.emit("__builtin_unreachable();")
+            return Value { code: "0", type }
+        }
+        return self.keep(code, type)
+    }
+
+    fn variant(
+        self,
+        id: int,
+        index: int,
+        written: [ast.TypeExpr],
+        arguments: [ast.Expr],
+        hint: types.Type?,
+        at: int,
+    ) -> Value {
+        const info = self.program.types[id]
+        const result = types.Type.named(id, types.params_to_types(info.params))
+        const inferred = self.infer(
+            info.decl.variants[index].name,
+            info.params,
+            self.explicit(info.params, written, at),
+            info.variants[index],
+            arguments,
+            result,
+            hint,
+            at,
+        )
+        const type = types.substitute(result, inferred.bindings)
+        if info.is_plain() {
+            return Value { code: str(index), type }
+        }
+        const scan = inferred.values.any((value) => self.program.is_pointer(value.type))
+        const object = self.allocate(inferred.values.len() + 1, scan)
+        self.emit("LI({object}, 0) = {index};")
+        for i, value in inferred.values {
+            self.emit("{load(value.type)}({object}, {i + 1}) = {value.code};")
+        }
+        return Value { code: object, type }
+    }
+
+    // Built-in methods are prelude functions named after the type.
+    fn method_prefixes(self, type: types.Type) -> [string] {
+        return match type {
+            array(int) => ["array_int_", "array_"]
+            array(float) => ["array_float_", "array_"]
+            array(string) => ["array_string_", "array_"]
+            array(_) => ["array_"]
+            map(_, _) => ["map_"]
+            string => ["string_"]
+            int => ["int_"]
+            float => ["float_"]
+            channel(_) => ["channel_"]
+            optional(_) => ["optional_"]
+            result(_) => ["result_"]
+            _ => []
+        }
+    }
+
+    fn call_method(
+        self,
+        object: ast.Expr,
+        name: string,
+        written: [ast.TypeExpr],
+        arguments: [ast.Expr],
+        hint: types.Type?,
+        at: int,
+    ) -> Value {
+        const owner = self.expr(object, none)
+        match owner.type {
+            named(id, _) => {
+                if let method = self.program.types[id].methods[name] {
+                    if !method.decl.has_self {
+                        self.fail(at, "`{name}` doesn't take `self`")
+                    }
+                    const bindings = self.explicit(method.decl.type_params, written, at)
+                    return self.call_function(method, bindings, owner, arguments, hint, at)
+                }
+                if let index = self.field_index(owner.type, name) {
+                    const type = self.field_type(owner.type, index)
+                    const function = self.keep("{load(type)}({owner.code}, {index})", type)
+                    return self.call_value(function, arguments, at)
+                }
+            }
+            array(_) | map(_, _) | string if name == "len" => return self.keep("LI({owner.code}, 0)", word)
+            optional(_) | result(_) if name == "expect" => return self.expect(owner, arguments[0], at)
+            _ => {}
+        }
+        for prefix in self.method_prefixes(owner.type) {
+            if let info = self.program.modules[0].functions[prefix + name] {
+                return self.call_function(info, {}, owner, arguments, hint, at)
+            }
+        }
+        self.fail(at, "`{self.show(owner.type)}` has no method called `{name}`")
+    }
+
+    fn expect(self, value: Value, message: ast.Expr, at: int) -> Value {
+        let shown = self.expr_as(message, text)
+        const is_result = match value.type {
+            result(_) => true
+            _ => false
+        }
+        self.emit("if ({if is_result { "LI({value.code}, 0)" } else { "!{value.code}" }}) \{")
+        if is_result {
+            const separator = Value { code: self.string(": "), type: text }
+            shown = self.build([shown, separator, Value { code: "LI({value.code}, 1)", type: text }])
+        }
+        self.emit("zolt_panic({shown.code}, {self.location(at)});")
+        self.emit("\}")
+        return self.unwrapped(value)
+    }
+
+    fn explicit(self, params: [string], written: [ast.TypeExpr], at: int) -> {string: types.Type} {
+        let bindings: {string: types.Type} = {}
+        if written.len() > 0 && written.len() != params.len() {
+            self.fail(at, "expected {params.len()} type arguments")
+        }
+        for i, type in written {
+            bindings[params[i]] = self.resolve(type)
+        }
+        return bindings
+    }
+
+    // Checks arguments against declared types, working out type parameters
+    // along the way.
+    fn infer(
+        self,
+        name: string,
+        type_params: [string],
+        bindings: {string: types.Type},
+        params: [types.Type],
+        arguments: [ast.Expr],
+        result: types.Type,
+        hint: types.Type?,
+        at: int,
+    ) -> Inferred {
+        if params.len() != arguments.len() {
+            self.fail(at, "`{name}` takes {params.len()} arguments, but {arguments.len()} were given")
+        }
+        const checked: {int: Value} = {}
+        // Closures go last: their parameter types often come from the other
+        // arguments.
+        for closures in [false, true] {
+            for i, argument in arguments {
+                const is_closure = match argument.kind {
+                    closure(_, _, _) => true
+                    _ => false
+                }
+                if is_closure != closures {
+                    continue
+                }
+                const type = types.substitute(params[i], bindings)
+                if types.is_complete(type) {
+                    checked[i] = self.expr_as(argument, type)
+                    continue
+                }
+                // The result type can say what an empty literal holds.
+                let widened: {string: types.Type} = {}
+                for param, bound in bindings {
+                    widened[param] = bound
+                }
+                if let wanted = hint {
+                    types.bind(result, wanted, widened)
+                }
+                const value = self.expr(argument, types.substitute(params[i], widened))
+                types.bind(params[i], value.type, bindings)
+                checked[i] = value
+            }
+        }
+        if let wanted = hint {
+            types.bind(result, wanted, bindings)
+        }
+        for param in type_params {
+            if !bindings.contains(param) {
+                self.fail(at, "it isn't clear what `{param}` is for `{name}`")
+            }
+        }
+        const values: [Value] = []
+        for i, argument in arguments {
+            const value = checked[i].expect("every argument was checked")
+            values.push(self.convert(value, types.substitute(params[i], bindings), argument.at))
+        }
+        return Inferred { bindings, values }
+    }
+
+    fn call_function(
+        self,
+        info: program.FunctionInfo,
+        bindings: {string: types.Type},
+        receiver: Value?,
+        arguments: [ast.Expr],
+        hint: types.Type?,
+        at: int,
+    ) -> Value {
+        let params = info.params
+        if let value = receiver {
+            types.bind(params[0], value.type, bindings)
+            params = params[1..params.len()]
+        }
+        const inferred = self.infer(info.name, info.type_params, bindings, params, arguments, info.result, hint, at)
+        const values = inferred.values
+        if let value = receiver {
+            values.insert(0, value)
+        }
+        return self.call_known(info, inferred.bindings, values)
+    }
+
+    // Calls a function once all types are known.
+    fn call_known(self, info: program.FunctionInfo, bindings: {string: types.Type}, values: [Value]) -> Value {
+        const result = types.substitute(info.result, bindings)
+        if !info.decl.is_extern {
+            const arguments = info.type_params.map((name) => bindings[name] ?? word)
+            const name = self.instance(info, arguments)
+            const passed = values.map((value) => value.code).join(", ")
+            return self.finish_call("{name}({passed})", result)
+        }
+        // Type parameters are passed to the runtime as plain words.
+        self.extern_function(info.name, info.params, info.result)
+        const passed: [string] = []
+        for i, value in values {
+            passed.push(match info.params[i] {
+                param(_) => self.as_word(value)
+                _ => value.code
+            })
+        }
+        const code = "{info.name}({passed.join(", ")})"
+        return self.finish_call(match info.result {
+            param(_) => self.from_word(code, result)
+            _ => code
+        }, result)
+    }
+
+    fn extern_function(self, name: string, params: [types.Type], result: types.Type) {
+        if self.externs.contains(name) {
+            return
+        }
+        self.externs[name] = true
+        const inputs = if params.len() == 0 { "void" } else { params.map((type) => c_type(type)).join(", ") }
+        const output = if result == void || result == never { "void" } else { c_type(result) }
+        self.prototypes.push("extern {output} {name}({inputs});")
+    }
+
+    fn call_prelude(self, name: string, values: [Value]) -> Value {
+        const info = self.program.modules[0].functions[name].expect("the prelude has {name}")
+        let bindings: {string: types.Type} = {}
+        for i, value in values {
+            types.bind(info.params[i], value.type, bindings)
+        }
+        return self.call_known(info, bindings, values)
+    }
+
+    // ----- Built-ins -----
+
+    fn built_in(
+        self,
+        name: string,
+        written: [ast.TypeExpr],
+        arguments: [ast.Expr],
+        hint: types.Type?,
+        at: int,
+    ) -> Value {
+        const counts = {"str": 1, "panic": 1, "error": 1, "err": 1, "some": 1, "int": 1, "float": 1}
+        if let count = counts[name] {
+            if arguments.len() != count {
+                self.fail(at, "`{name}` takes 1 argument")
+            }
+        }
+        const inner_hint = match hint {
+            some(optional(inner)) => some(inner)
+            some(result(inner)) => some(inner)
+            _ => none
+        }
+        return match name {
+            "print" | "eprint" => {
+                const values: [Value] = []
+                for i, argument in arguments {
+                    if i > 0 {
+                        values.push(Value { code: self.string(" "), type: text })
+                    }
+                    values.push(self.printable(argument))
+                }
+                values.push(Value { code: self.string("\n"), type: text })
+                self.append(values)
+                if name == "print" {
+                    self.emit("zolt_build_print();")
+                } else {
+                    self.emit("zolt_print_error(zolt_build_finish());")
+                }
+                Value { code: "0", type: void }
+            }
+            "str" => self.build([self.printable(arguments[0])])
+            "panic" => {
+                const message = self.expr_as(arguments[0], text)
+                self.emit("zolt_panic({message.code}, {self.location(at)});")
+                self.emit("__builtin_unreachable();")
+                Value { code: "0", type: never }
+            }
+            "assert" => self.assert(arguments, at)
+            "error" | "err" => {
+                const message = self.expr_as(arguments[0], text)
+                const object = self.allocate(2, true)
+                self.emit("LI({object}, 0) = 1;")
+                self.emit("LI({object}, 1) = {message.code};")
+                Value { code: object, type: types.Type.failure }
+            }
+            "some" => self.some_of(self.wrapped(arguments[0], inner_hint))
+            "ok" => {
+                if arguments.len() == 0 {
+                    Value { code: "(I)ok_nothing", type: types.Type.result(void) }
+                } else {
+                    self.ok_of(self.wrapped(arguments[0], inner_hint))
+                }
+            }
+            "int" => {
+                const value = self.expr(arguments[0], none)
+                match value.type {
+                    int => value
+                    bool => Value { code: value.code, type: word }
+                    float => self.keep("float_to_int({value.code})", word)
+                    _ => self.fail(at, "this can't be turned into an int")
+                }
+            }
+            "float" => self.expr_as(arguments[0], real)
+            "channel" => {
+                const item = if written.len() > 0 {
+                    self.resolve(written[0])
+                } else {
+                    match hint {
+                        some(channel(item)) => item
+                        _ => self.fail(at, "it isn't clear what this channel carries")
+                    }
+                }
+                const size = if arguments.len() > 0 { self.expr_as(arguments[0], word).code } else { "0" }
+                self.keep("zolt_channel_new({size})", types.Type.channel(item))
+            }
+            _ => self.fail(at, "there is nothing called `{name}` here")
+        }
+    }
+
+    fn wrapped(self, argument: ast.Expr, hint: types.Type?) -> Value {
+        if let type = hint {
+            if types.is_complete(type) {
+                return self.expr_as(argument, type)
+            }
+        }
+        const value = self.expr(argument, none)
+        self.require_known(value.type, argument.at)
+        return value
+    }
+
+    fn assert(self, arguments: [ast.Expr], at: int) -> Value {
+        const plain = (contents: string) => Value { code: self.string(contents), type: text }
+        const parts = [plain("assertion failed")]
+        let condition = ""
+        const sides: [ast.Expr] = match arguments[0].kind {
+            binary(operator, left, right) if operator == "==" && arguments.len() == 1 => [left, right]
+            _ => []
+        }
+        if sides.len() == 2 {
+            // Keep both sides so the message can show them.
+            const first = self.expr(sides[0], none)
+            const second = self.expr(sides[1], first.type)
+            const type = self.common_type(first.type, second.type) ?? self.fail(at, "these can't be compared")
+            const left = self.convert(first, type, at)
+            const right = self.convert(second, type, at)
+            condition = self.equal(left, right)
+            parts.extend([plain("\n   left: "), left, plain("\n  right: "), right])
+        } else {
+            condition = self.expr_as(arguments[0], truth).code
+        }
+        self.emit("if (!{condition}) \{")
+        if arguments.len() == 2 {
+            parts.extend([plain(": "), self.expr_as(arguments[1], text)])
+        }
+        self.emit("zolt_panic({self.build(parts).code}, {self.location(at)});")
+        self.emit("\}")
+        return Value { code: "0", type: void }
+    }
+}
+
+fn split_options(row: [ast.Pattern], output: [[ast.Pattern]]) {
+    match row[0] {
+        either(options) => {
+            for option in options {
+                split_options([option].concat(row[1..row.len()]), output)
+            }
+        }
+        _ => output.push(row)
+    }
+}
+
+fn c_int(value: int) -> string {
+    // The smallest int can't be written directly in C.
+    return if value == 1 << 63 { "INT64_MIN" } else { "INT64_C({value})" }
+}
+
+fn c_float(value: float) -> string {
+    if value - value != 0.0 {
+        return if value > 0.0 { "(1.0 / 0.0)" } else { "(-1.0 / 0.0)" }
+    }
+    return str(value)
+}
+
+fn quote(contents: string) -> string {
+    const parts = ["\""]
+    for i in 0..contents.len() {
+        const byte = contents.byte(i)
+        const is_plain = byte >= 32 && byte < 127 && byte != 34 && byte != 92 && byte != 63
+        if is_plain {
+            parts.push(contents[i..i + 1])
+        } else {
+            parts.push("\\" + byte.to_base(8).pad_start(3, "0"))
+        }
+    }
+    parts.push("\"")
+    return parts.join("")
+}

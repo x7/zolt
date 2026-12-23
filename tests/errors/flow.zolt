@@ -1,0 +1,46 @@
+enum Shape {
+    circle(float)
+    square(float)
+    empty
+}
+
+fn area(shape: Shape?) -> float {
+    return match shape {
+        some(circle(r)) => r
+        some(square(_)) => 1
+        none => 0
+    }
+}
+
+fn number(n: int) -> string {
+    match n {
+        1 => "a"
+        2 => "b"
+    }
+    break
+    return "x"
+}
+
+fn biggest<T>(items: [T]) -> T? {
+    let best = items.first()
+    for item in items {
+        if item > (best ?? item) {
+            best = item
+        }
+    }
+    return best
+}
+
+fn missing(n: int) -> int {
+    if n > 1 {
+        return 1
+    }
+}
+
+fn main() {
+    print(biggest([true, false]))
+    let f = (x) => x
+    for i in 10 {
+    }
+    let x = if true { 1 } else { "a" }
+}

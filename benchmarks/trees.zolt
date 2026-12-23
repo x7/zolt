@@ -1,0 +1,27 @@
+struct Node {
+    left: Node?
+    right: Node?
+}
+
+fn build(depth: int) -> Node {
+    if depth == 0 {
+        return Node {}
+    }
+    return Node { left: build(depth - 1), right: build(depth - 1) }
+}
+
+fn count(node: Node?) -> int {
+    if let node = node {
+        return 1 + count(node.left) + count(node.right)
+    }
+    return 0
+}
+
+fn main() {
+    const keep = build(20)
+    let total = 0
+    for _ in 0..200 {
+        total += count(build(16))
+    }
+    print(total, count(keep))
+}

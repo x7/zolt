@@ -1,0 +1,12 @@
+ok(2) err("index 5 is out of range for an array of length 2 (at programs/crashes.zolt:8:12)")
+err("division by zero (at programs/crashes.zolt:13:25)")
+err("out of memory")
+err("out of memory")
+err("assertion failed\n   left: 1\n  right: 2 (at programs/crashes.zolt:17:9)")
+ok(true)
+err("index 8 is out of range for an array of length 2 (at programs/crashes.zolt:8:12)")
+ok(4)
+true Counter { value: 1 }
+void
+text 1 ok(void)
+21661
