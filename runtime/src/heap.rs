@@ -195,9 +195,10 @@ impl Heap {
         self.base + index * BLOCK_SIZE
     }
 
-    /// Finds `count` neighbouring free blocks. The flag says whether they are
-    /// fresh from the system and therefore already zero.
-    fn take_blocks(&mut self, count: usize) -> (usize, bool) {
+    /// Finds `count` neighbouring free blocks, or returns `None` when there is
+    /// no room for them. The flag says whether they are fresh from the system
+    /// and therefore already zero.
+    fn take_blocks(&mut self, count: usize) -> Option<(usize, bool)> {
         if self.free_blocks >= count {
             let used = self.used_blocks();
             let mut run = 0;
@@ -210,7 +211,7 @@ impl Heap {
                         if count == 1 {
                             self.search_from = index + 1;
                         }
-                        return (index + 1 - count, false);
+                        return Some((index + 1 - count, false));
                     }
                 } else {
                     run = 0;
@@ -220,19 +221,32 @@ impl Heap {
         }
         let first = self.used_blocks();
         if first + count > self.limit {
-            crate::fail("out of memory");
+            return None;
         }
         self.top += count * BLOCK_SIZE;
         if self.top > self.committed && !self.commit() {
             self.top -= count * BLOCK_SIZE;
-            crate::fail("out of memory");
+            return None;
         }
-        (first, true)
+        Some((first, true))
     }
 
-    /// Whether `count` more blocks may not fit without a collection.
-    fn is_full(&self, count: usize) -> bool {
-        self.free_blocks < count && self.used_blocks() + count > self.limit
+    /// Like `take_blocks`, but collects garbage when there is no room. Having
+    /// enough free blocks isn't always enough: they can be too far apart.
+    fn make_room(&mut self, count: usize) -> (usize, bool) {
+        if let Some(found) = self.take_blocks(count) {
+            return found;
+        }
+        self.collect();
+        match self.take_blocks(count) {
+            Some(found) => found,
+            None => crate::fail("out of memory"),
+        }
+    }
+
+    /// Whether there is no room for another block without a collection.
+    fn is_full(&self) -> bool {
+        self.free_blocks == 0 && self.used_blocks() >= self.limit
     }
 
     /// Makes the memory up to `top` usable, along with its block records.
@@ -264,10 +278,7 @@ impl Heap {
         }
         let count = size.div_ceil(BLOCK_SIZE);
         self.maybe_collect(count * BLOCK_SIZE);
-        if self.is_full(count) {
-            self.collect();
-        }
-        let (first, fresh) = self.take_blocks(count);
+        let (first, fresh) = self.make_room(count);
         self.allocated += count * BLOCK_SIZE;
 
         let start = self.block(first);
@@ -295,14 +306,14 @@ impl Heap {
         if self.sweep_some(pool_index) {
             return;
         }
-        if self.is_full(1) {
+        if self.is_full() {
             self.collect();
             if self.sweep_some(pool_index) {
                 return;
             }
         }
 
-        let (index, _) = self.take_blocks(1);
+        let (index, _) = self.make_room(1);
         let size = SIZE_CLASSES[pool_index / 2];
         let block = self.block(index);
         block.kind = BlockKind::Small;

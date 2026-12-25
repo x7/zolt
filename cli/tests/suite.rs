@@ -472,6 +472,42 @@ fn main() {
     );
 }
 
+/// Small things leave gaps between them that bigger ones don't fit in. That
+/// must not count as being out of memory while there is garbage to collect.
+#[test]
+fn gaps_in_memory_are_not_the_end() {
+    let folder = TemporaryFolder::new("gaps");
+    folder.write(
+        "main.zolt",
+        "fn main() {
+    const recent: [string] = []
+    let total = 0
+    for i in 0..3000 {
+        for n in 0..200 {
+            const text = \"{i} {n}\"
+            if n == 0 {
+                recent.push(text)
+            }
+        }
+        if recent.len() > 1000 {
+            recent.remove(0)
+        }
+        total += \"x\".repeat(100000).len()
+    }
+    print(recent.len(), total)
+}
+",
+    );
+    let output = Command::new(ZOLT)
+        .args(["run", "main.zolt"])
+        .current_dir(&folder.0)
+        .env("ZOLT_MAX_MEMORY", "50")
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "1000 300000000\n");
+}
+
 /// Waiting for input doesn't hold up other tasks.
 #[test]
 fn input_arrives_line_by_line() {
