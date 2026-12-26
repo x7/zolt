@@ -647,12 +647,18 @@ impl Checker {
     }
 
     /// Checks something written in another module, without letting it see the
-    /// variables around the current code.
+    /// variables around the current code or around the closures it is in.
     fn in_module<T>(&mut self, module: usize, action: impl FnOnce(&mut Self) -> T) -> T {
-        let hidden = std::mem::replace(&mut self.context().scopes, vec![Vec::new()]);
+        let hidden: Vec<_> = self
+            .contexts
+            .iter_mut()
+            .map(|context| std::mem::replace(&mut context.scopes, vec![Vec::new()]))
+            .collect();
         let previous = std::mem::replace(&mut self.context().module, module);
         let result = action(self);
-        self.context().scopes = hidden;
+        for (context, scopes) in self.contexts.iter_mut().zip(hidden) {
+            context.scopes = scopes;
+        }
         self.context().module = previous;
         result
     }

@@ -1,6 +1,13 @@
+const limit = 10
+
 struct Button {
     label: string
     on_click: fn(int) -> string
+}
+
+struct Meter {
+    value: int = limit
+    left: fn(int) -> int = (used) => limit - used
 }
 
 fn counter() -> fn() -> int {
@@ -58,4 +65,11 @@ fn main() {
     print(floats)
     const add = (a: float, b: float) => a + b
     print(add(1, 2.5))
+
+    // A default value never sees the variables where the struct is made.
+    const limit = 3
+    const meters = [limit].map((n) => Meter {})
+    print(meters[0].value, meters[0].left(4), limit)
+    const nested = () => () => Meter {}
+    print(nested()().value, nested()().left(4))
 }

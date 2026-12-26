@@ -1532,15 +1532,19 @@ struct Compiler {
         return Value { code: object, type: types.substitute(result, inferred.bindings) }
     }
 
-    // Compiles something from another module, hiding the variables here.
+    // Compiles something from another module, hiding the variables here and
+    // around the closures this is in.
     fn in_module(self, module: int, action: fn() -> Value) -> Value {
         const saved_module = self.frame.module
         const saved_scopes = self.frame.scopes
+        const saved_parent = self.frame.parent
         self.frame.module = module
         self.frame.scopes = [[]]
+        self.frame.parent = none
         const value = action()
         self.frame.module = saved_module
         self.frame.scopes = saved_scopes
+        self.frame.parent = saved_parent
         return value
     }
 
