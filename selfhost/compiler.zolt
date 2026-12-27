@@ -760,8 +760,11 @@ struct Compiler {
                 }
                 map(key_type, type) => {
                     const i = self.unique("i")
-                    const start = "zolt_map_next({items.code}, 0)"
-                    self.emit("for (I {i} = {start}; {i} >= 0; {i} = zolt_map_next({items.code}, {i} + 1)) \{")
+                    const order = self.unique("order")
+                    const start = "zolt_map_next({items.code}, 0, 0)"
+                    const next = "zolt_map_next({items.code}, {i} + 1, {order} + 1)"
+                    self.emit("for (I {i} = {start}, {order}; {i} >= 0; {i} = {next}) \{")
+                    self.emit("{order} = zolt_map_order_at({items.code}, {i});")
                     const key = self.from_word("zolt_map_key_at({items.code}, {i})", key_type)
                     self.declare(first ?? second, Value { code: key, type: key_type }, false)
                     if first != none {

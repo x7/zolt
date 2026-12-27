@@ -164,9 +164,9 @@ symbol_table! {
     }
     values::{ zolt_equal, zolt_string_equal, zolt_string_compare }
     maps::{
-        zolt_map_new, zolt_map_set, zolt_map_find, zolt_map_next, zolt_map_key_at,
-        zolt_map_value_at, zolt_map_remove, zolt_map_len, zolt_map_clear, zolt_map_keys,
-        zolt_map_values,
+        zolt_map_new, zolt_map_set, zolt_map_find, zolt_map_next, zolt_map_order_at,
+        zolt_map_key_at, zolt_map_value_at, zolt_map_remove, zolt_map_len, zolt_map_clear,
+        zolt_map_keys, zolt_map_values,
     }
     arrays::{
         zolt_array_new, zolt_array_push, zolt_array_take_last, zolt_array_insert,

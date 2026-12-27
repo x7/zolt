@@ -500,6 +500,10 @@ impl<M: Module> Compiler<'_, '_, '_, M> {
         let counter = self.builder.declare_var(types::I64);
         let zero = self.int(0);
         self.builder.def_var(counter, zero);
+        // Changing the map can move its entries, so the loop also remembers
+        // the number of the entry it is at.
+        let order = self.builder.declare_var(types::I64);
+        self.builder.def_var(order, zero);
 
         let head = self.builder.create_block();
         let inside = self.builder.create_block();
@@ -509,12 +513,15 @@ impl<M: Module> Compiler<'_, '_, '_, M> {
 
         self.builder.switch_to_block(head);
         let current = self.builder.use_var(counter);
-        let position = self.runtime("zolt_map_next", &[map, current], true);
+        let wanted = self.builder.use_var(order);
+        let position = self.runtime("zolt_map_next", &[map, current, wanted], true);
         self.builder.def_var(counter, position);
         let done = self.is_negative(position);
         self.builder.ins().brif(done, exit, &[], inside, &[]);
 
         self.builder.switch_to_block(inside);
+        let number = self.runtime("zolt_map_order_at", &[map, position], true);
+        self.builder.def_var(order, number);
         let key_word = self.runtime("zolt_map_key_at", &[map, position], true);
         let key_value = self.from_word(key_word, &self.function.locals[key].ty.clone());
         self.create_local(key, key_value);
@@ -530,6 +537,9 @@ impl<M: Module> Compiler<'_, '_, '_, M> {
         let current = self.builder.use_var(counter);
         let following = self.builder.ins().iadd_imm_s(current, 1);
         self.builder.def_var(counter, following);
+        let number = self.builder.use_var(order);
+        let wanted = self.builder.ins().iadd_imm_s(number, 1);
+        self.builder.def_var(order, wanted);
         self.jump(head);
         self.builder.switch_to_block(exit);
     }

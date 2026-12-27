@@ -64,6 +64,20 @@ fn main() {
         sum += key - value
     }
     print(big.len(), sum, big[7], big[14])
+
+    // Entries that move while a loop runs are neither missed nor seen twice.
+    let moving = {1: "a", 2: "b", 3: "c", 4: "d", 5: "e", 6: "f", 7: "g", 8: "h"}
+    let seen: [int] = []
+    for key, value in moving {
+        seen.push(key)
+        if key < 30 {
+            moving.remove(key)
+            moving[key + 10] = value
+        }
+    }
+    print(seen)
+    print(moving)
+
     let sorted: [int] = []
     for i in 0..1000 {
         sorted.push((i * 7919) % 1000)

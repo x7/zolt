@@ -13,6 +13,11 @@ pub struct Map {
     /// Entries in insertion order. Each is: hash, key, value. A hash of zero
     /// marks an entry that was removed.
     entries: *mut u64,
+    /// How many entries were ever added, which numbers the next one.
+    added: u64,
+    /// The number of each entry. Loops use it to find their place again after
+    /// entries moved. Null while every number is the same as the position.
+    order: *mut u64,
     used: usize,
     capacity: usize,
     /// Open-addressed table of positions in `entries`.
@@ -28,6 +33,8 @@ pub extern "C" fn zolt_map_new(key_type: &'static Type) -> *mut Map {
         *map = Map {
             length: 0,
             entries: ptr::null_mut(),
+            added: 0,
+            order: ptr::null_mut(),
             used: 0,
             capacity: 0,
             index: ptr::null_mut(),
@@ -41,6 +48,13 @@ pub extern "C" fn zolt_map_new(key_type: &'static Type) -> *mut Map {
 impl Map {
     fn entry(&self, position: usize) -> *mut u64 {
         unsafe { self.entries.add(position * ENTRY_WORDS) }
+    }
+
+    fn order_of(&self, position: usize) -> u64 {
+        if self.order.is_null() {
+            return position as u64;
+        }
+        unsafe { *self.order.add(position) }
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
@@ -96,6 +110,11 @@ impl Map {
         let entries = allocate(capacity * ENTRY_WORDS * 8, true);
         let index = allocate(index_size * 4, false) as *mut u32;
         unsafe { ptr::write_bytes(index, 0xFF, index_size) };
+        let order = if self.order.is_null() && self.length as usize == self.used {
+            ptr::null_mut()
+        } else {
+            allocate(capacity * 8, false)
+        };
 
         let (old_entries, old_used) = (self.entries, self.used);
         self.entries = entries;
@@ -107,12 +126,16 @@ impl Map {
             unsafe {
                 let old = old_entries.add(position * ENTRY_WORDS);
                 if *old != 0 {
+                    if !order.is_null() {
+                        *order.add(self.used) = self.order_of(position);
+                    }
                     ptr::copy_nonoverlapping(old, self.entry(self.used), ENTRY_WORDS);
                     self.link(self.used, *old);
                     self.used += 1;
                 }
             }
         }
+        self.order = order;
     }
 }
 
@@ -132,8 +155,12 @@ pub extern "C" fn zolt_map_set(map: &mut Map, key: u64, value: u64) {
         *entry = key_hash;
         *entry.add(1) = key;
         *entry.add(2) = value;
+        if !map.order.is_null() {
+            *map.order.add(position) = map.added;
+        }
     }
     map.link(position, key_hash);
+    map.added += 1;
     map.used += 1;
     map.length += 1;
 }
@@ -145,10 +172,15 @@ pub extern "C" fn zolt_map_find(map: &Map, key: u64) -> i64 {
         .map_or(-1, |position| position as i64)
 }
 
-/// The first position at or after `position` that holds an entry, or -1.
+/// The position of the next entry for a loop, or -1. The loop wants the first
+/// one numbered `order` or higher. That one is at `position` or later, unless
+/// removed entries were dropped since and the others moved closer to the start.
 #[no_mangle]
-pub extern "C" fn zolt_map_next(map: &Map, position: i64) -> i64 {
-    let mut position = position as usize;
+pub extern "C" fn zolt_map_next(map: &Map, position: i64, order: i64) -> i64 {
+    let mut position = (position as usize).min(map.used);
+    while position > 0 && map.order_of(position - 1) >= order as u64 {
+        position -= 1;
+    }
     while position < map.used {
         if unsafe { *map.entry(position) } != 0 {
             return position as i64;
@@ -156,6 +188,12 @@ pub extern "C" fn zolt_map_next(map: &Map, position: i64) -> i64 {
         position += 1;
     }
     -1
+}
+
+/// The number of the entry at a position, which stays the same when it moves.
+#[no_mangle]
+pub extern "C" fn zolt_map_order_at(map: &Map, position: i64) -> i64 {
+    map.order_of(position as usize) as i64
 }
 
 #[no_mangle]
@@ -186,6 +224,8 @@ pub extern "C" fn zolt_map_len(map: &Map) -> i64 {
 #[no_mangle]
 pub extern "C" fn zolt_map_clear(map: &mut Map) {
     map.length = 0;
+    map.added = 0;
+    map.order = ptr::null_mut();
     map.used = 0;
     map.capacity = 0;
     map.entries = ptr::null_mut();
