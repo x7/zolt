@@ -99,13 +99,14 @@ impl Checker {
             }
             StmtKind::Break | StmtKind::Continue => {
                 let is_break = matches!(statement.kind, StmtKind::Break);
-                if self.context().loops == 0 {
+                let Some(has_break) = self.context().loops.last_mut() else {
                     let word = if is_break { "break" } else { "continue" };
                     return Err(Diagnostic::new(
                         span,
                         format!("`{word}` only works inside a loop"),
                     ));
-                }
+                };
+                *has_break |= is_break;
                 output.push(if is_break {
                     ir::Stmt::Break
                 } else {
@@ -289,11 +290,13 @@ impl Checker {
 
     // ----- Loops -----
 
-    fn loop_body(&mut self, body: &ast::Block) -> Vec<ir::Stmt> {
-        self.context().loops += 1;
+    /// Checks the body of a loop. The flag says whether it has a `break` that
+    /// ends the loop, no matter how deep inside an expression.
+    fn loop_body(&mut self, body: &ast::Block) -> (Vec<ir::Stmt>, bool) {
+        self.context().loops.push(false);
         let (statements, _) = self.block_statements(body);
-        self.context().loops -= 1;
-        statements
+        let has_break = self.context().loops.pop().unwrap();
+        (statements, has_break)
     }
 
     fn while_loop(
@@ -306,13 +309,12 @@ impl Checker {
             ast::Condition::Bool(condition) => {
                 let checked = self.expr_as(condition, &Type::Bool);
                 let checked = self.recover(checked);
-                let statements = self.loop_body(body);
+                let (statements, has_break) = self.loop_body(body);
                 let Some(checked) = checked else {
                     return Ok(true);
                 };
                 // `while true` only ends at a `break`.
                 if matches!(checked.kind, ir::ExprKind::Bool(true)) {
-                    let has_break = contains_break(&statements);
                     output.push(ir::Stmt::Loop(statements));
                     return Ok(has_break);
                 }
@@ -322,7 +324,7 @@ impl Checker {
                 let subject_ir = self.expr(subject, None)?;
                 let body = self.scoped(|checker| -> Checked<ir::Expr> {
                     let pattern = checker.unwrapping_pattern(name, &subject_ir.ty, subject.span)?;
-                    let statements = checker.loop_body(body);
+                    let (statements, _) = checker.loop_body(body);
                     let run = ir::Arm {
                         pattern,
                         guard: None,
@@ -376,7 +378,7 @@ impl Checker {
                     start,
                     end,
                     inclusive: *inclusive,
-                    body: checker.loop_body(body),
+                    body: checker.loop_body(body).0,
                 })
             });
         }
@@ -408,7 +410,7 @@ impl Checker {
                     index,
                     item,
                     array: items,
-                    body: checker.loop_body(body),
+                    body: checker.loop_body(body).0,
                 })
             }),
             Type::Map(key_type, value_type) => self.scoped(|checker| {
@@ -420,7 +422,7 @@ impl Checker {
                     key,
                     value,
                     map: items,
-                    body: checker.loop_body(body),
+                    body: checker.loop_body(body).0,
                 })
             }),
             Type::Channel(item) if first.is_none() => {
@@ -435,7 +437,7 @@ impl Checker {
                         Type::Optional(item.clone()),
                     );
                     let local = checker.declare(&second.text, (*item).clone(), false);
-                    let statements = checker.loop_body(body);
+                    let (statements, _) = checker.loop_body(body);
                     let run = ir::Arm {
                         pattern: ir::Pattern::Some(Box::new(ir::Pattern::Bind(local))),
                         guard: None,
@@ -538,27 +540,5 @@ impl Checker {
         output.push(ir::Stmt::Let(local, value));
         argument.kind = ast::ExprKind::Name(name, Vec::new());
         Ok(())
-    }
-}
-
-/// Whether a loop body can break out of its own loop.
-fn contains_break(statements: &[ir::Stmt]) -> bool {
-    statements.iter().any(|statement| match statement {
-        ir::Stmt::Break => true,
-        ir::Stmt::Expr(expr) | ir::Stmt::Let(_, expr) => expr_contains_break(expr),
-        _ => false,
-    })
-}
-
-fn expr_contains_break(expr: &ir::Expr) -> bool {
-    match &expr.kind {
-        ir::ExprKind::Block(statements, value) => {
-            contains_break(statements) || expr_contains_break(value)
-        }
-        ir::ExprKind::If(_, then_value, else_value) => {
-            expr_contains_break(then_value) || expr_contains_break(else_value)
-        }
-        ir::ExprKind::Match(_, arms) => arms.iter().any(|arm| expr_contains_break(&arm.body)),
-        _ => false,
     }
 }

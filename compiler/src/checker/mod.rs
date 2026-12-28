@@ -79,7 +79,8 @@ struct Context {
     scopes: Vec<Vec<Variable>>,
     /// Unknown while working out what a closure returns.
     result: Option<Type>,
-    loops: usize,
+    /// The loops around the current code, and whether each one has a `break`.
+    loops: Vec<bool>,
     /// Pairs of outer and inner locals.
     captures: Vec<(LocalId, LocalId)>,
 }
@@ -793,7 +794,7 @@ impl Checker {
             locals: Vec::new(),
             scopes: vec![Vec::new()],
             result,
-            loops: 0,
+            loops: Vec::new(),
             captures: Vec::new(),
         });
     }

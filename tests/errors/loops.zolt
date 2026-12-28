@@ -1,0 +1,55 @@
+fn total(items: [int]) -> int {
+    let at = 0
+    let sum = 0
+    while true {
+        sum += match items.get(at) {
+            some(item) => item
+            none => break
+        }
+        at += 1
+    }
+}
+
+fn copied(items: [int]) -> [int] {
+    let copy: [int] = []
+    while true {
+        copy.push(match items.get(copy.len()) {
+            some(item) => item
+            none => break
+        })
+    }
+}
+
+fn named(items: [int], quiet: bool) -> string {
+    let at = 0
+    return if quiet {
+        "quiet"
+    } else {
+        while true {
+            at += match items.get(at) {
+                some(_) => 1
+                none => break
+            }
+        }
+    }
+}
+
+// This one is fine: the `break` only ends the inner loop.
+fn first_even(items: [int]) -> int {
+    let at = 0
+    while true {
+        let sum = 0
+        for item in items {
+            sum += if item > at { break } else { item }
+        }
+        if sum % 2 == 0 {
+            return sum
+        }
+        at += 1
+    }
+}
+
+fn main() {
+    print(total([1, 2, 3]), copied([1, 2, 3]), named([1, 2, 3], false))
+    print(first_even([1, 2, 3]))
+}

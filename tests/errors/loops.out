@@ -1,0 +1,20 @@
+error: this function has to return `int`
+  --> errors/loops.zolt:11:1
+   |
+11 | }
+   | ^ but it can get here without returning anything
+
+error: this function has to return `[int]`
+  --> errors/loops.zolt:21:1
+   |
+21 | }
+   | ^ but it can get here without returning anything
+
+error: expected `string`, but this doesn't produce a value
+  --> errors/loops.zolt:27:12
+   |
+27 |     } else {
+   |            ^
+
+found 3 mistakes
+exit 1
