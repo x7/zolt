@@ -8,3 +8,6 @@ hi nobody slow
 HTTP/1.1 400 Bad Request
 err("the address has to start with http:// or https://")
 err("connection refused")
+err("the port has to be a number")
+err("the address has to start with http:// or https://")
+err("the port has to be a number")

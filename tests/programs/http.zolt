@@ -60,4 +60,9 @@ fn main() -> void! {
 
     print(http.get("ftp://example.com"))
     print(http.get("http://127.0.0.1:1/"))
+
+    // Addresses with letters that take up more than one byte.
+    print(http.get("http://é:x/"))
+    print(http.get("exampleé.com"))
+    print(http.get("http://[::1]é/"))
 }

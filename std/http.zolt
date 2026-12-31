@@ -390,7 +390,8 @@ struct Url {
 }
 
 fn parse_url(url: string) -> Url! {
-    const start = url[0..min(url.len(), 8)].lower()
+    // This can end in the middle of a character, when the address has one there.
+    const start = url.slice_bytes(0, 8).lower()
     const is_secure = start == "https://"
     if !is_secure && !start.starts_with("http://") {
         return error("the address has to start with http:// or https://")
@@ -413,7 +414,7 @@ fn parse_url(url: string) -> Url! {
         host = host[0..colon]
     }
     if port_text != "" && port_text != ":" {
-        port = try port_text[1..port_text.len()].to_int().or_error("the port has to be a number")
+        port = try port_text.slice_bytes(1, port_text.len()).to_int().or_error("the port has to be a number")
     }
     if host == "" || host.contains("@") || !is_clean(host) {
         return error("the address needs a host, like http://example.com")
