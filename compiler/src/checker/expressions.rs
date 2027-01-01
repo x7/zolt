@@ -5,7 +5,7 @@ use super::{Checked, Checker, PRELUDE};
 use crate::ast::{self, BinaryOp, ExprKind, InterpolationPart, UnaryOp};
 use crate::diagnostics::{closest_name, Diagnostic, Span};
 use crate::ir;
-use crate::types::Type;
+use crate::types::{Bindings, Type};
 use std::rc::Rc;
 
 /// What the surrounding code does with an expression.
@@ -625,7 +625,10 @@ impl Checker {
             match &structure.fields[index].default {
                 Some(default) => {
                     let ty = declared[index].1.substitute(&bindings);
-                    *slot = Some(self.in_module(module, |checker| checker.expr_as(default, &ty))?);
+                    let value = self.in_module(module, bindings.clone(), |checker| {
+                        checker.expr_as(default, &ty)
+                    })?;
+                    *slot = Some(value);
                 }
                 None if matches!(declared[index].1, Type::Optional(_)) => {
                     let ty = declared[index].1.substitute(&bindings);
@@ -647,19 +650,27 @@ impl Checker {
     }
 
     /// Checks something written in another module, without letting it see the
-    /// variables around the current code or around the closures it is in.
-    fn in_module<T>(&mut self, module: usize, action: impl FnOnce(&mut Self) -> T) -> T {
+    /// variables around the current code or around the closures it is in. The
+    /// only type parameters it knows are the ones in `type_arguments`.
+    fn in_module<T>(
+        &mut self,
+        module: usize,
+        type_arguments: Bindings,
+        action: impl FnOnce(&mut Self) -> T,
+    ) -> T {
         let hidden: Vec<_> = self
             .contexts
             .iter_mut()
             .map(|context| std::mem::replace(&mut context.scopes, vec![Vec::new()]))
             .collect();
         let previous = std::mem::replace(&mut self.context().module, module);
+        let outer_arguments = std::mem::replace(&mut self.context().type_arguments, type_arguments);
         let result = action(self);
         for (context, scopes) in self.contexts.iter_mut().zip(hidden) {
             context.scopes = scopes;
         }
         self.context().module = previous;
+        self.context().type_arguments = outer_arguments;
         result
     }
 

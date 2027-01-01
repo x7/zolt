@@ -1519,7 +1519,8 @@ struct Compiler {
             if let given = positions.index_of(i) {
                 values.push(inferred.values[given].code)
             } else if let default = info.decl.fields[i].default {
-                values.push(self.in_module(info.module, () => self.expr_as(default, field_type)).code)
+                const value = self.in_module(info.module, inferred.bindings, () => self.expr_as(default, field_type))
+                values.push(value.code)
             } else {
                 match field_type {
                     optional(_) => values.push("0")
@@ -1536,16 +1537,20 @@ struct Compiler {
     }
 
     // Compiles something from another module, hiding the variables here and
-    // around the closures this is in.
-    fn in_module(self, module: int, action: fn() -> Value) -> Value {
+    // around the closures this is in. It only knows the type parameters in
+    // `bindings`.
+    fn in_module(self, module: int, bindings: {string: types.Type}, action: fn() -> Value) -> Value {
         const saved_module = self.frame.module
+        const saved_bindings = self.frame.bindings
         const saved_scopes = self.frame.scopes
         const saved_parent = self.frame.parent
         self.frame.module = module
+        self.frame.bindings = bindings
         self.frame.scopes = [[]]
         self.frame.parent = none
         const value = action()
         self.frame.module = saved_module
+        self.frame.bindings = saved_bindings
         self.frame.scopes = saved_scopes
         self.frame.parent = saved_parent
         return value
